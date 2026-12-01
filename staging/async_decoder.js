@@ -140,17 +140,69 @@ let isReconnecting = false; // Flag pour éviter les tentatives de reconnexion m
 let reconnectionAttempt = 0; // Compteur de tentatives de reconnexion
 let reconnectionTimeout = null; // Référence au timeout de reconnexion
 let forceReconnectPending = false; // True between forceReconnect() and socketClose()
+// Soft stall (#377): wall-clock of the last byte before the current stall, 0 when
+// no stall is in progress. lastDataAt is the last binary message on any socket.
+let stallStartedAt = 0;
+let lastDataAt = 0;
+// Start of the silence that led to the current reconnect cycle (kept across retries).
+let silentSince = 0;
+// Connection telemetry relayed to the phone (action CLIENT_EVENT), which turns it
+// into PostHog events: the page has no PostHog of its own. Only sent to a phone
+// whose discovery answer advertises clientEvents, so an older phone never sees an
+// action it does not know. Bounded: a long outage cannot grow it.
+let clientEventsEnabled = false;
+let clientEventQueue = [];
+// A touch gesture whose DOWN reached the socket and whose last finger is not up yet. On a
+// frozen picture new DOWN/MOVE are dropped (TCP would deliver them late, onto whatever the
+// screen shows by then); only the UP/CANCEL that closes an open gesture goes through.
+let touchGestureOpen = false;
+// A gesture whose DOWN was dropped: the rest of it is dropped too, up to its last finger,
+// so the phone never gets a MOVE or an UP for a touch it did not see begin.
+let touchGestureDropped = false;
+// The picture counts as frozen for touch well before the badge: the phone sends a frame or
+// a PONG at least every second, so 1.5 s without a byte is already a link that is not
+// answering. Waiting for the 3 s badge let the taps of those 3 s through, delivered late.
+const TOUCH_FREEZE_MS = 1500;
+// Last PONG on the B1 control socket alone (lastPongAt also counts the video socket's).
+let lastControlPongAt = 0;
+const CLIENT_EVENT_QUEUE_MAX = 8;
+// A link that answers again is not a picture that is back. Between the first byte after a
+// stall and the first live frame, the "recovered" message owed to the page waits here (the
+// page keeps its badge); videoResumeTimer reconnects when no live frame follows.
+let pendingRecovered = null;
+let videoResumeTimer = null;
+// The frames the phone wrote before and during the stall come first on the video socket, and
+// they can hold an IDR of their own. The phone answers a PING on the socket it came from and
+// in order, so the first PONG on the video socket after the recovery marks the end of that
+// backlog: the IDR behind it is the one the re-prime asked for.
+let backlogDrained = false;
 const SOFT_RECONNECTION_THRESHOLD = 5; // Attempts after which only the UI message changes — reconnection never stops
 const BASE_RECONNECTION_DELAY = 2000; // Délai de base en ms (2 secondes)
 const MAX_RECONNECTION_DELAY = 30000; // Délai maximum en ms (30 secondes)
-// Liveness watchdog budgets. Tuned for a MOVING car: the phone↔car Wi-Fi
-// micro-stalls for a few seconds on handovers / interference, and that is NOT a
-// real disconnect — force-closing the socket on a 3 s blip produced a
-// reconnect loop in the field. We now ride out short stalls and only declare
-// the channel dead after a mobile-appropriate delay. Trade-off: a genuine drop
-// takes this long to be noticed, but the in-place reconnect is fast once fired.
-const NO_DATA_TIMEOUT = 3000; //8000; // No binary data at all (video OR PONG) for this long ⇒ reconnect (was 3000)
-const PONG_TIMEOUT = 6000; //12000;   // No PONG sentinel for this long ⇒ dead control channel (was 6000)
+const FAST_RETRY_WINDOW_MS = 120000;  // An outage younger than this retries at most FAST_RETRY_MAX_DELAY apart
+const FAST_RETRY_MAX_DELAY = 4000;
+// Liveness watchdog budgets (#377, #329). The phone-to-car Wi-Fi stalls for a
+// few seconds on handovers and interference, and a stall is not a disconnect.
+// PostHog, 2.8.2, 24 to 30 Nov 2026: 18 % of all stream closes were this
+// watchdog firing at 3 s, and after 64 % of them the very first reconnect
+// attempt reached the phone again (median 3 s), i.e. the link was alive.
+// So the budget has two stages:
+//   - SOFT_STALL_TIMEOUT: no binary data at all (video OR PONG) for 3 s. The
+//     socket stays open; the page shows a discreet "reconnecting" badge over the
+//     last picture and sends a probe PING. Any byte from the phone clears it.
+//   - NO_DATA_TIMEOUT: still nothing after 8 s. Only then is the socket closed
+//     (code 4001) and the in-place reconnect started.
+// The suspension guard (SUSPEND_THRESHOLD_HIDDEN < SOFT_STALL_TIMEOUT) still runs
+// first at both stages, so a frozen Worker is re-primed instead of reconnected.
+const SOFT_STALL_TIMEOUT = 3000;      // No binary data for this long ⇒ badge + probe PING, socket kept
+const NO_DATA_TIMEOUT = 8000;         // No binary data for this long ⇒ close (4001) and reconnect
+const PONG_TIMEOUT = 12000;           // No PONG sentinel for this long while video flows ⇒ dead control channel
+const VIDEO_RESUME_TIMEOUT = 3000;    // Link back after a stall but no live frame by then ⇒ reconnect (a fresh connection always gets an IDR)
+const CLOSE_HANDSHAKE_WAIT_MS = 1500; // A forced close not acknowledged by then: reconnect without the 'close' event
+// F4 keeps its own, shorter budget: under B1 touch rides the control socket, so a zombie
+// control socket (video fresh, no PONG) is cycled after 6 s as before; only the reconnect
+// fallback waits for PONG_TIMEOUT.
+const CONTROL_ZOMBIE_TIMEOUT = 6000;
 const VIDEO_STARVE_TIMEOUT = 4000;    // B1 only: frames stopped this long (PONG still fresh) ⇒ probe the video socket; reconnect only if it stays silent (F1)
 // Suspension detection (WebView backgrounded during a phone call: timers freeze,
 // the PONG/data gap is sleep time, so we re-prime instead of reconnecting).
@@ -641,17 +693,27 @@ function videoMagic(dat){
         lastSkipArrivalAt = _n;
         const drainedToLive = skipStaleDropped >= SKIP_MIN_DROPPED && gap >= SKIP_LIVE_GAP_MS;
         const capped = (_n - skipStaleStartAt) > SKIP_MAX_MS;
-        if (!drainedToLive && !capped) {
+        // An IDR is where the phone restarts the picture (START and REQUEST_KEYFRAME of the
+        // re-prime): on a calm screen it is the only frame that comes, dropping it left the
+        // old picture up with nothing more to decode.
+        const freshIdr = unittype === 5 && pendingRecovered !== null && backlogDrained;
+        if (!drainedToLive && !capped && !freshIdr) {
             skipStaleDropped++;
             return; // drop this stale backlog frame — do NOT decode or count it
         }
         skippingStale = false;
         awaitingKeyframe = true;
         debugLog('skip-to-latest: dropped ' + skipStaleDropped + ' stale frames ('
-            + (capped ? 'cap ' + SKIP_MAX_MS + 'ms' : 'live gap=' + gap + 'ms') + ') — resuming at live');
+            + (capped ? 'cap ' + SKIP_MAX_MS + 'ms' : freshIdr ? 'IDR' : 'live gap=' + gap + 'ms') + ') — resuming at live');
         maybeRequestKeyframe();
         // fall through: this first live frame is handled normally below (a P is
         // held by awaitingKeyframe; an IDR decodes and clears the gate).
+    }
+    // The IDR the re-prime asked for (behind the end-of-backlog mark): the picture restarts
+    // here. A P-frame proves nothing, the tail of the backlog can pass the skip gate on a
+    // pause between two bursts.
+    if (pendingRecovered !== null && backlogDrained && unittype === 5) {
+        confirmVideoResumed();
     }
     // Arrival metric counted HERE, not in handleVideoMessage: messages whose
     // first NAL is SPS/PPS/filler reach the decodable AU through headerMagic →
@@ -850,47 +912,221 @@ function resumeAfterSuspend(source) {
         // Fresh baselines so the dead-channel checks don't fire on the sleep gap.
         lastPongAt = now;
         lastheart = now;
+        // #377: the sleep is not link silence. A stall in progress restarts its count from
+        // the resume, so it still gets its full 8 s before the close.
+        lastDataAt = now;
+        if (stallStartedAt !== 0) {
+            stallStartedAt = now;
+        }
         // F1: same grace for the video-starve watchdog — the frame gap was sleep
         // time, not a dead video socket (distorts one frameAge metric sample).
         if (lastFrameAt !== 0) { lastFrameAt = now; }
         videoStarveStrikes = 0;
         videoProbeSentAt = 0;
         videoIdleVerifiedAt = 0;
-        if (pongtimer) { clearTimeout(pongtimer); }
-        pongtimer = setTimeout(noPong, NO_DATA_TIMEOUT);
-        // Skip-to-latest: the stale backlog queued during the freeze is about to
-        // pour in on this same socket. Drop it instead of replaying it (see the
-        // SKIP_* constants). Close the stale decoded frames already buffered so the
-        // render loop can't show the stale tail, and arm the drain in videoMagic.
-        skippingStale = true;
-        skipStaleStartAt = now;
-        skipStaleDropped = 0;
-        lastSkipArrivalAt = now;
-        for (const frame of pendingFrames) {
-            if (frame && frame.close) { try { frame.close(); m.vfLive--; } catch (e) { /* already closed */ } }
-        }
-        pendingFrames = [];
-        underflow = true;
-        // The display latency we are about to discard must not be carried in the
-        // backlog gauge (totalRxFrames - totalRendered) as leftover lag.
-        m.totalRendered = m.totalRxFrames;
-        try {
-            // The phone's 3s video-off dead-man timer fired while we slept; START
-            // re-enables video, REQUEST_KEYFRAME pulls a fresh IDR fast.
-            socket.sendObject({action: "START"});
-            // PING on the control socket (when present) for a fast PONG that re-
-            // baselines the watchdog; falls back to the video socket otherwise.
-            m.pingsSent++;
-            controlSendObject({action: "PING"});
-            socket.sendObject({action: "REQUEST_KEYFRAME"});
-        } catch (e) { /* next heartbeat tick retries */ }
+        armDataWatchdog();
+        reprimeAfterGap(now);
     } else {
         debugLog('resumed after ' + drift + 'ms (' + source + ') — socket rs=' + (socket ? socket.readyState : -1) + ', reconnecting');
         forceReconnect('resumeAfterSuspend drift=' + drift + 'ms rs=' + (socket ? socket.readyState : -1));
     }
 }
 
+/** (Re)starts the two-stage no-data watchdog: soft stall first, close later. */
+function armDataWatchdog() {
+    if (pongtimer !== null) clearTimeout(pongtimer);
+    pongtimer = setTimeout(onSoftStall, SOFT_STALL_TIMEOUT);
+}
+
+/**
+ * After a gap with no exchange (Worker suspension, link stall) on a socket that stayed open:
+ *   - skip-to-latest: the phone never flow-controls, so the frames it wrote during the gap
+ *     are about to pour in back to back. Drop them instead of replaying them (see the SKIP_*
+ *     constants), and close the stale decoded frames so the render loop cannot show them;
+ *   - re-prime: the phone's 3 s browser-liveness dead-man turned video focus off during the
+ *     gap (no PING reached it), and only a START turns it back on. START re-enables video,
+ *     REQUEST_KEYFRAME pulls a fresh IDR, a PING re-baselines the watchdogs.
+ */
+function reprimeAfterGap(now) {
+    skippingStale = true;
+    skipStaleStartAt = now;
+    skipStaleDropped = 0;
+    lastSkipArrivalAt = now;
+    for (const frame of pendingFrames) {
+        if (frame && frame.close) { try { frame.close(); m.vfLive--; } catch (e) { /* already closed */ } }
+    }
+    pendingFrames = [];
+    underflow = true;
+    // The display latency we are about to discard must not be carried in the
+    // backlog gauge (totalRxFrames - totalRendered) as leftover lag.
+    m.totalRendered = m.totalRxFrames;
+    try {
+        socket.sendObject({action: "START"});
+        // PING on the control socket (when present) for a fast PONG that re-
+        // baselines the watchdog; falls back to the video socket otherwise.
+        m.pingsSent++;
+        controlSendObject({action: "PING"});
+        socket.sendObject({action: "REQUEST_KEYFRAME"});
+    } catch (e) { /* next heartbeat tick retries */ }
+}
+
+/** Any binary message from the phone, on any socket: the link is alive. */
+function noteDataReceived() {
+    // The close is already under way (8 s budget spent): a straggler byte is not a recovery,
+    // socketClose ends the stall as 'closed'.
+    if (forceReconnectPending || isReconnecting) {
+        return;
+    }
+    lastDataAt = Date.now();
+    if (stallStartedAt !== 0) {
+        // A suspension inside the stall already re-primed at the resume (and restarted the
+        // stall from there): a second START and keyframe request would restart the skip window.
+        const reprimedAtResume = lastResumeAt !== 0 && lastResumeAt >= stallStartedAt;
+        endSoftStall('recovered');
+        if (!reprimedAtResume) reprimeAfterGap(lastDataAt);
+        // The frame gap was the stall: the video-starve watchdog starts over, as after a
+        // suspension. Otherwise a control PONG landing before the first frame reads as
+        // "control alive, video dead" and closes a link that just came back.
+        videoStarveStrikes = 0;
+        videoProbeSentAt = 0;
+        videoIdleVerifiedAt = 0;
+        // B1: the re-prime PING rode the control socket; the end-of-backlog mark needs one
+        // on the video socket (legacy already sent it there).
+        if (controlChannelOpen()) {
+            try { m.pingsSent++; socket.sendObject({action: 'PING'}); } catch (e) { /* videoResumeTimer reconnects */ }
+        }
+    }
+    armDataWatchdog();
+}
+
+/**
+ * Stage 1 of the no-data watchdog. Nothing arrived for SOFT_STALL_TIMEOUT: tell
+ * the page (discreet badge, the last picture stays), probe the phone with a PING
+ * on every open socket, and leave the socket alone until NO_DATA_TIMEOUT.
+ */
+function onSoftStall() {
+    pongtimer = null;
+    if (isServerShuttingDown) {
+        return;
+    }
+    // A frozen Worker (call in the foreground) is not a stalled link.
+    if (workerWasSuspended()) {
+        resumeAfterSuspend('softStall');
+        return;
+    }
+    const now = Date.now();
+    if (stallStartedAt === 0) {
+        // A new stall before the picture of the previous one came back: this one owns the badge.
+        cancelVideoResumeWait();
+        stallStartedAt = lastDataAt !== 0 ? lastDataAt : (now - SOFT_STALL_TIMEOUT);
+        debugLog('soft stall: no data for ' + (now - stallStartedAt) + 'ms, socket kept open, probing'
+            + ' sinceLastPong=' + (lastPongAt ? (now - lastPongAt) : -1) + 'ms');
+        self.postMessage({ stall: { active: true, since: stallStartedAt } });
+        try {
+            m.pingsSent++;
+            controlSendObject({action: 'PING'});
+            if (controlChannelOpen() && socket && socket.readyState === WebSocket.OPEN) {
+                // B1: probe the video socket too, the phone answers on the socket
+                // the PING came from.
+                m.pingsSent++;
+                socket.sendObject({action: 'PING'});
+            }
+        } catch (e) { /* the hard stage below still runs */ }
+    }
+    pongtimer = setTimeout(noPong, Math.max(0, NO_DATA_TIMEOUT - (now - stallStartedAt)));
+}
+
+/** Ends the current soft stall and reports it (badge cleared by the page). */
+function endSoftStall(outcome) {
+    const since = stallStartedAt;
+    stallStartedAt = 0;
+    const durationMs = Date.now() - since;
+    debugLog('soft stall ended (' + outcome + ') after ' + durationMs + 'ms');
+    const stall = { active: false, since: since, durationMs: durationMs, outcome: outcome };
+    cancelVideoResumeWait();
+    if (outcome === 'recovered') {
+        // Told to the page by confirmVideoResumed, on the IDR that restarts the picture: any byte (a PONG)
+        // ends the stall for the watchdogs, only a picture ends it for the driver.
+        pendingRecovered = stall;
+        backlogDrained = false;
+        videoResumeTimer = setTimeout(onVideoNotResumed, VIDEO_RESUME_TIMEOUT);
+    } else {
+        self.postMessage({ stall: stall });
+    }
+    queueClientEvent({ kind: 'soft_stall', duration_ms: durationMs, outcome: outcome, b1: !!controlChannelPort });
+}
+
+function cancelVideoResumeWait() {
+    pendingRecovered = null;
+    if (videoResumeTimer !== null) {
+        clearTimeout(videoResumeTimer);
+        videoResumeTimer = null;
+    }
+}
+
+/** A live frame got through after a recovered stall: the page may drop its badge. */
+function confirmVideoResumed() {
+    const stall = pendingRecovered;
+    cancelVideoResumeWait();
+    self.postMessage({ stall: stall });
+}
+
+/**
+ * The link answered after a stall but no live frame followed (the phone did not turn the
+ * video back on, or the picture is wedged): reconnect, the page still shows its badge and
+ * its waiting-screen timer still runs from the first silence.
+ */
+function onVideoNotResumed() {
+    videoResumeTimer = null;
+    if (pendingRecovered === null || isServerShuttingDown) {
+        return;
+    }
+    if (workerWasSuspended()) {
+        // The wait was sleep time, not a missing picture.
+        videoResumeTimer = setTimeout(onVideoNotResumed, VIDEO_RESUME_TIMEOUT);
+        return;
+    }
+    pendingRecovered = null;
+    forceReconnect('videoNotResumed(' + VIDEO_RESUME_TIMEOUT + 'ms) sinceLastFrame='
+        + (lastFrameAt ? (Date.now() - lastFrameAt) : -1) + 'ms rs=' + (socket ? socket.readyState : -1));
+}
+
+/** Queues one telemetry record for the phone and sends it if the socket is open. */
+function queueClientEvent(ev) {
+    if (!clientEventsEnabled) {
+        clientEventQueue = [];
+        return;
+    }
+    clientEventQueue.push(ev);
+    if (clientEventQueue.length > CLIENT_EVENT_QUEUE_MAX) {
+        clientEventQueue.shift();
+    }
+    flushClientEvents();
+}
+
+/** Sends the queued telemetry on the video socket (the only one that takes actions). */
+function flushClientEvents() {
+    if (!clientEventsEnabled || !socket || socket.readyState !== WebSocket.OPEN) {
+        return;
+    }
+    while (clientEventQueue.length > 0) {
+        const ev = clientEventQueue.shift();
+        try {
+            socket.send(JSON.stringify(Object.assign({action: 'CLIENT_EVENT'}, ev)));
+        } catch (e) {
+            clientEventQueue.unshift(ev);
+            return;
+        }
+    }
+}
+
+/**
+ * Stage 2 of the no-data watchdog: still no byte NO_DATA_TIMEOUT after the last
+ * one. The reason travels in the 4001 close frame to the phone's stream_stopped
+ * event: keep the "noData(" prefix, PostHog queries group on it.
+ */
 function noPong() {
+    pongtimer = null;
     // 🚨 NOUVEAU: Ne pas envoyer d'erreur si le serveur est en shutdown
     if (isServerShuttingDown) {
         console.log('Server is shutting down, ignoring no pong');
@@ -904,9 +1140,12 @@ function noPong() {
     }
     // Transient drop: reconnect the WebSocket in place. Never reload the page —
     // it is hosted remotely and a reload hangs in a no-coverage zone.
-    const sinceLastPong = lastPongAt ? (Date.now() - lastPongAt) : -1;
+    const now = Date.now();
+    const sinceLastPong = lastPongAt ? (now - lastPongAt) : -1;
+    const sinceLastFrame = lastFrameAt ? (now - lastFrameAt) : -1;
     console.warn('No data from phone (pong watchdog) — forcing in-place reconnect');
-    forceReconnect('noData(' + NO_DATA_TIMEOUT + 'ms) sinceLastPong=' + sinceLastPong + 'ms rs=' + (socket ? socket.readyState : -1));
+    forceReconnect('noData(' + NO_DATA_TIMEOUT + 'ms) sinceLastPong=' + sinceLastPong + 'ms sinceLastFrame='
+        + sinceLastFrame + 'ms pongDef=' + (m.pingsSent - m.pongsRx) + ' rs=' + (socket ? socket.readyState : -1));
 }
 
 function heartbeat() {
@@ -959,7 +1198,7 @@ function heartbeat() {
     // (unittype 31). lastPongAt is updated only by that sentinel, never by video
     // frames, so a half-open channel masked by trickling buffered video is still
     // caught here — independently of video flow.
-    if (lastPongAt !== 0 && (Date.now() - lastPongAt) > PONG_TIMEOUT) {
+    if (lastPongAt !== 0 && (Date.now() - lastPongAt) > CONTROL_ZOMBIE_TIMEOUT) {
         const gap = Date.now() - lastPongAt;
         // F4 (audit 2026-07-07): a ZOMBIE control socket (readyState OPEN but a
         // half-open TCP) swallows the PINGs, so the PONG gap says nothing about
@@ -975,9 +1214,10 @@ function heartbeat() {
             lastPongAt = Date.now();
             try { startControlSocket(); } catch (e) { /* next tick falls through to reconnect */ }
             try { socket.sendObject({action: 'PING'}); } catch (e) { /* video send error → next tick */ }
-        } else {
+        } else if (gap > PONG_TIMEOUT) {
             console.warn('No PONG from phone for ' + gap + 'ms — forcing in-place reconnect');
-            forceReconnect('pongTimeout gap=' + gap + 'ms rs=' + (socket ? socket.readyState : -1));
+            forceReconnect('pongTimeout gap=' + gap + 'ms sinceLastFrame=' + (lastFrameAt ? (Date.now() - lastFrameAt) : -1)
+                + 'ms pongDef=' + (m.pingsSent - m.pongsRx) + ' rs=' + (socket ? socket.readyState : -1));
             return;
         }
     }
@@ -1007,6 +1247,12 @@ function heartbeat() {
     // cost four analytics events a minute for the whole drive. A PONG back on
     // the video socket ⇒ alive but idle: stay quiet, re-probe every
     // VIDEO_STARVE_TIMEOUT. No PONG within ~2 s (strike 3) ⇒ dead ⇒ reconnect.
+    //
+    // Strike 3 reconnects only when the CONTROL socket answered after the probe was
+    // sent (#377): this watchdog is for a video socket that died ALONE. When the
+    // control socket went silent too, the whole link is stalled (a Wi-Fi drop, also on
+    // a static screen), and the two-stage no-data watchdog owns it (badge at 3 s,
+    // close at 8 s); reconnecting here would close a link that may come back.
     if (controlChannelOpen() && framesThisConn > 0 && lastFrameAt !== 0
         && socket && socket.readyState === WebSocket.OPEN
         && (Date.now() - lastFrameAt) > VIDEO_STARVE_TIMEOUT) {
@@ -1040,7 +1286,7 @@ function heartbeat() {
                     forceReconnect('videoStarvedSendError ' + (e && e.message ? e.message : e));
                     return;
                 }
-            } else if (videoStarveStrikes >= 3) {
+            } else if (videoStarveStrikes >= 3 && lastControlPongAt > videoProbeSentAt) {
                 forceReconnect('videoStarved ' + (nowStarve - lastFrameAt) + 'ms (control PONG alive, video socket silent to PING)');
                 return;
             }
@@ -1079,6 +1325,12 @@ function handleMessage(event) {
         try {
             const message = JSON.parse(event.data);
 
+            // #426: the phone's support ID, for the waiting screen (sent on each open).
+            if (message.type === 'session_info') {
+                self.postMessage({ sessionInfo: { supportId: typeof message.supportId === 'string' ? message.supportId : '' } });
+                return;
+            }
+
             // Détecter le shutdown du serveur
             if (message.type === 'server_shutdown') {
                 console.warn('Server is shutting down:', message.reason);
@@ -1086,6 +1338,9 @@ function handleMessage(event) {
 
                 // 🚨 Marquer le flag pour éviter les erreurs en cascade
                 isServerShuttingDown = true;
+                // No stall carries over a phone restart (#354 reconnects locally after it).
+                stallStartedAt = 0;
+                cancelVideoResumeWait();
 
                 // Notifier le thread principal
                 self.postMessage({
@@ -1125,8 +1380,7 @@ function handleVideoMessage(dat){
 
     // 🚨 AMÉLIORATION: Réinitialiser le watchdog sur TOUT paquet vidéo reçu
     // Cela prouve que la connexion est active même si le PING/PONG spécifique saute
-    if (pongtimer !== null) clearTimeout(pongtimer);
-    pongtimer = setTimeout(noPong, NO_DATA_TIMEOUT);
+    noteDataReceived();
 
     m.rxBytes += dat.length;
 
@@ -1141,6 +1395,9 @@ function handleVideoMessage(dat){
         m.pongsRx++;
         lastPongAt = Date.now();
         lastVideoPongAt = lastPongAt;
+        if (pendingRecovered !== null) {
+            backlogDrained = true;
+        }
         return;
     }
     if (unittype === 1 || unittype === 5) {
@@ -1201,6 +1458,12 @@ async function rediscoverPort() {
             }
         } catch (e) {
             console.log(`Discovery port ${discoveryPort} failed: ${e.message}`);
+            // A probe that timed out is a link that does not answer, not a closed port (a
+            // closed port is refused at once): the other four would time out too, 15 s in
+            // all during which a link that just came back is not picked up.
+            if (e && e.name === 'AbortError') {
+                break;
+            }
         }
     }
     console.warn('Port rediscovery failed on all ports, keeping last known port ' + port);
@@ -1280,6 +1543,7 @@ function resetStreamStateForReconnect() {
     videoIdleLogged = false;
     resumeStrikes = 0;
     lastResumeAt = 0;
+    lastDataAt = 0;
     // A real reconnect already discards the backlog via the socket drop; clear any
     // in-progress skip-to-latest drain so it can't carry into the fresh stream.
     skippingStale = false;
@@ -1325,6 +1589,20 @@ function resetStreamStateForReconnect() {
 }
 
 /**
+ * Short code of a close reason for the page's waiting screen and the client_overlay_shown
+ * event. Kept next to the reasons it reads: renaming a reason here is seen here.
+ */
+function reasonFamily(reason) {
+    const r = String(reason || '');
+    if (r.indexOf('noData') === 0) return 'ND';
+    if (r.indexOf('pongTimeout') === 0) return 'PT';
+    if (r.indexOf('videoStarved') === 0 || r.indexOf('videoNotResumed') === 0) return 'VS';
+    if (r.indexOf('suspendStrikes') === 0 || r.indexOf('resumeAfterSuspend') === 0) return 'SU';
+    if (r.indexOf('connectTimeout') === 0) return 'CT';
+    return 'CL';
+}
+
+/**
  * Triggers an in-place reconnect of the control WebSocket without reloading the
  * page. Closing the socket fires its 'close' event — the single canonical entry
  * into socketClose(), de-duped by the isReconnecting guard.
@@ -1343,6 +1621,17 @@ function forceReconnect(reason) {
     if (socket && (socket.readyState === WebSocket.CONNECTING || socket.readyState === WebSocket.OPEN)) {
         console.log('Forcing in-place reconnect: closing socket (' + closeReason + ')');
         try { socket.close(4001, closeReason); } catch (e) { try { socket.close(); } catch (e2) { /* ignore */ } }
+        // On a dead link the close handshake cannot complete: the browser fires 'close'
+        // only once the phone's answer gets through, i.e. when the link is back (measured
+        // on the real phone, 01/12). Do not wait for it to start the reconnect cycle; the
+        // late 'close' of this socket is then ignored as stale (socketClose guards).
+        const closing = socket;
+        setTimeout(() => {
+            if (socket === closing && forceReconnectPending && !isReconnecting) {
+                debugLog('close handshake still pending after ' + CLOSE_HANDSHAKE_WAIT_MS + 'ms: reconnecting without it');
+                socketClose({ code: 4001, reason: closeReason });
+            }
+        }, CLOSE_HANDSHAKE_WAIT_MS);
     } else {
         console.log('Forcing in-place reconnect: socket already closed (' + closeReason + ')');
         socketClose({reason: closeReason});
@@ -1416,11 +1705,11 @@ function handleControlMessage(event) {
         // and the pongDef metric climbs ~1/s forever (a false "backlog").
         m.pongsRx++;
         lastPongAt = Date.now();
+        lastControlPongAt = lastPongAt;
         // Re-arm NO_DATA: the PONG is proof-of-liveness, just like a video frame.
         // Without this a video-only stall fires noPong() and reconnects even though
         // the link is alive on the control channel — which would defeat B1.
-        if (pongtimer !== null) clearTimeout(pongtimer);
-        pongtimer = setTimeout(noPong, NO_DATA_TIMEOUT);
+        noteDataReceived();
     }
 }
 
@@ -1552,6 +1841,8 @@ function startSocket() {
 
         console.log('✅ WebSocket connected successfully');
         debugLog('WS open (port ' + port + ')');
+        // Telemetry held during the outage (a soft stall that ended in a close).
+        flushClientEvents();
 
         // B1: bring up the dedicated control socket alongside the video socket on
         // (re)connect. No-op when controlChannelPort is falsy (legacy single-socket).
@@ -1622,6 +1913,17 @@ function socketClose(event) {
     forceReconnectPending = false;
     reconnectionAttempt++;
 
+    // When the picture stopped: the start of the soft stall when one ran, else now
+    // (a close the phone or the network initiated). The page escalates from it.
+    // On a retry that failed, keep the silence start of the first close.
+    if (reconnectionAttempt === 1) {
+        silentSince = stallStartedAt !== 0 ? stallStartedAt : Date.now();
+    }
+    if (stallStartedAt !== 0) {
+        endSoftStall('closed');
+    }
+    cancelVideoResumeWait();
+
     // Stopper les timers immédiatement: pendant le backoff, un tick de heartbeat
     // ou un pongtimer toucherait un socket mort (ou relancerait forceReconnect).
     if (heart !== 0) {
@@ -1645,9 +1947,14 @@ function socketClose(event) {
     // Backoff exponentiel plafonné à 30 s. La reconnexion n'abandonne JAMAIS: le
     // lien Wi-Fi phone↔voiture finit toujours par revenir, et recharger la page
     // hors-ligne la bloquerait. Au-delà du seuil, on ne change que le message.
+    // During the first two minutes of an outage the wait between retries stays short: a link
+    // that stalled comes back by itself and the picture should follow within seconds, not
+    // after a wait that doubled at each failed retry (real phone, 01/12, 40 s outage: picture
+    // back 9 s after the link, against 3 s with the old page).
+    const outageMs = silentSince !== 0 ? Date.now() - silentSince : 0;
     const exponentialDelay = Math.min(
         BASE_RECONNECTION_DELAY * Math.pow(2, reconnectionAttempt - 1),
-        MAX_RECONNECTION_DELAY
+        outageMs < FAST_RETRY_WINDOW_MS ? FAST_RETRY_MAX_DELAY : MAX_RECONNECTION_DELAY
     );
 
     console.log(`🔄 Connection lost. Reconnection attempt ${reconnectionAttempt} in ${exponentialDelay}ms`);
@@ -1671,7 +1978,9 @@ function socketClose(event) {
         connectionLost: true,
         reason: (event && event.reason) || "Connection closed",
         reconnectionAttempt: reconnectionAttempt,
-        nextRetryIn: exponentialDelay
+        nextRetryIn: exponentialDelay,
+        silentSince: silentSince,
+        family: reasonFamily(closeReason)
     });
 
     // Afficher un message informatif (le texte change après le seuil souple).
@@ -1706,6 +2015,8 @@ function socketClose(event) {
             // control port can change too. Adopt the fresh one (still null on an old
             // phone). startControlSocket() in the video 'open' handler picks it up.
             controlChannelPort = discovery.controlChannelPort || null;
+            // A restarted phone may be another build: follow what it advertises now.
+            clientEventsEnabled = discovery.clientEvents === true;
             applyRediscoveredConfig(discovery);
             debugLog('reconnect #' + reconnectionAttempt + ' → discovered port ' + discovery.port
                 + (portChanged ? ' (CHANGED — phone service restarted)' : ' (same — in-place reconnect)'));
@@ -1785,6 +2096,25 @@ function messageHandler(message) {
 
         // Encoder les événements MULTITOUCH en binaire
         if (action === 'MULTITOUCH_DOWN' || action === 'MULTITOUCH_MOVE' || action === 'MULTITOUCH_UP' || action === 'MULTITOUCH_CANCEL') {
+            const ending = action === 'MULTITOUCH_UP' || action === 'MULTITOUCH_CANCEL';
+            // #377: no tap on a frozen picture. During a stall the socket stays open and TCP
+            // would deliver the touch late, onto whatever Android Auto shows by then.
+            const fingersLeft = (message.data.allTouches || []).length;
+            const frozen = stallStartedAt !== 0 || pendingRecovered !== null
+                || (lastDataAt !== 0 && Date.now() - lastDataAt > TOUCH_FREEZE_MS);
+            if (touchGestureDropped) {
+                if (ending && fingersLeft === 0) touchGestureDropped = false;
+                return;
+            }
+            if (!touchGestureOpen) {
+                if (action !== 'MULTITOUCH_DOWN') return;
+                if (frozen) { touchGestureDropped = true; return; }
+                touchGestureOpen = true;
+            } else if (ending) {
+                touchGestureOpen = fingersLeft > 0;
+            } else if (frozen) {
+                return;
+            }
             initBinaryTouchEncoder();
 
             // Extraire les touches et allTouches du message
@@ -1842,6 +2172,7 @@ self.addEventListener('message', async (message) => {
     if (message.data.action === 'INIT') {
         port = message.data.port;
         controlChannelPort = message.data.controlChannelPort || null;
+        clientEventsEnabled = message.data.clientEvents === true;
         appVersion=parseInt(message.data.appVersion);
 
 
@@ -1981,6 +2312,12 @@ self.addEventListener('message', async (message) => {
             forceReconnectPending = false;
             debugLog('server shutdown without internet: reconnecting locally');
             forceReconnect('server shutdown, local reconnect');
+        }
+    } else if (message.data.action === 'CLIENT_EVENT') {
+        // Telemetry from the page (the full overlay): relayed to the phone with the
+        // worker's own records, never sent to a phone that did not ask for it.
+        if (message.data.event && typeof message.data.event === 'object') {
+            queueClientEvent(message.data.event);
         }
     } else if (message.data.action === 'VISIBILITY') {
         // Relayed by main.js from document.visibilitychange. A worker cannot see

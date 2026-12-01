@@ -57,7 +57,117 @@ let zoom = Math.max(1, window.innerHeight / 1080),
     // (>= 17.4) can only start through its developer head unit server.
     aaHeadunitServerRequired = false,
     isWaitingForReload = false, // 🚨 Flag pour indiquer qu'on attend la connexion pour recharger
-    reloadWait = null; // #354: the pending wait for internet, {cancellable, cancel}; one at a time
+    reloadWait = null, // #354: the pending wait for internet, {cancellable, cancel}; one at a time
+    supportId = '', // #426: from the phone's session_info message, quoted on the waiting screen
+    clientEventsEnabled = false; // the phone turns CLIENT_EVENT into PostHog events (discovery flag)
+
+// #377: how long the picture may stay frozen behind the discreet badge before the
+// full waiting screen. The worker closes the socket after 8 s of silence and the
+// first retry comes 2 s after the close. On the real phone (f99be7d9, 01/12) a 10 s
+// outage brought the picture back about 3 s after the link: 15 s lets that retry
+// succeed without the screen (12 s flashed it for a second), and a real outage still
+// gets it. A first retry that fails escalates at once.
+const OVERLAY_ESCALATE_MS = 15000;
+// An unstable link (a few seconds down, a moment up, again and again) must not restart the
+// count above at each returning picture: the silence only counts as over once the picture
+// has held this long. Until then the next stall keeps the first silence as its origin, and
+// a waiting screen already up stays up.
+const RECOVERY_CONFIRM_MS = 5000;
+const stallBadge = document.getElementById('stall-badge');
+const errorCodeElement = document.getElementById('error-code');
+const errorSubtitleElement = document.getElementById('error-subtitle');
+const DEFAULT_ERROR_SUBTITLE = 'Check that the phone is nearby and TaaDa is running on it.';
+let escalateTimer = null;
+let recoveryConfirmTimer = null;
+let escalationDue = false; // the 15 s ran out while a returned picture was still on probation
+let overlayShownAt = 0;
+let overlayCause = '';
+let lastLossReason = '';
+let lastLossAttempt = 0;
+
+let lastLossFamily = 'CL';
+
+function connectionLostCode() {
+    return 'Code ' + lastLossFamily + '-' + lastLossAttempt
+        + (supportId ? ' \u00b7 ID ' + supportId : '');
+}
+
+function showStallBadge() {
+    // Never over a full-screen state of any kind (waiting screen, no internet, worker crash).
+    const overlayUp = errorOverlay && errorOverlay.style.display !== 'none';
+    if (stallBadge && overlayShownAt === 0 && !overlayUp) {
+        stallBadge.style.display = 'flex';
+    }
+}
+
+/** Waiting screen OVERLAY_ESCALATE_MS after the silence began, unless the picture is back first. */
+function armEscalation(silentSince) {
+    if (escalateTimer || overlayShownAt !== 0) {
+        return;
+    }
+    const wait = Math.max(0, OVERLAY_ESCALATE_MS - (Date.now() - silentSince));
+    escalateTimer = setTimeout(() => {
+        escalateTimer = null;
+        if (recoveryConfirmTimer) {
+            // The picture is on screen right now: no screen over it, but the next stall
+            // inside the probation gets it at once.
+            escalationDue = true;
+            return;
+        }
+        escalateConnectionLost('timeout');
+    }, wait);
+}
+
+function hideStallBadge() {
+    if (stallBadge) {
+        stallBadge.style.display = 'none';
+    }
+}
+
+/** Badge to full waiting screen, once the outage is long or a retry failed. */
+function escalateConnectionLost(cause) {
+    if (escalateTimer) {
+        clearTimeout(escalateTimer);
+        escalateTimer = null;
+    }
+    // A reload owed for another reason (no internet, worker crash) has its own text.
+    if (isServerShuttingDown || isWaitingForReload || reloadWait || overlayShownAt !== 0) {
+        return;
+    }
+    hideStallBadge();
+    overlayShownAt = Date.now();
+    overlayCause = cause;
+    showErrorOverlay('Waiting for your phone', false, {
+        subtitle: 'TaaDa reconnects by itself, there is nothing to do.',
+        code: connectionLostCode() + (debug ? ' \u00b7 ' + lastLossReason : ''),
+        waiting: true
+    });
+}
+
+/** The picture is back: drop the badge and the waiting screen, report how long it showed. */
+function clearConnectionLostUi() {
+    if (escalateTimer) {
+        clearTimeout(escalateTimer);
+        escalateTimer = null;
+    }
+    if (recoveryConfirmTimer) {
+        clearTimeout(recoveryConfirmTimer);
+        recoveryConfirmTimer = null;
+    }
+    escalationDue = false;
+    hideStallBadge();
+    if (overlayShownAt !== 0) {
+        // Only to a phone that asked: with a cached older worker the message would reach
+        // the phone as an unknown action.
+        if (clientEventsEnabled) {
+            demuxDecodeWorker.postMessage({action: 'CLIENT_EVENT', event: {
+                kind: 'overlay', duration_ms: Date.now() - overlayShownAt, cause: overlayCause,
+                family: lastLossFamily, attempts: lastLossAttempt
+            }});
+        }
+        overlayShownAt = 0;
+    }
+}
 
 canvasElement.style.display = "none";
 
@@ -66,9 +176,20 @@ canvasElement.style.display = "none";
  * @param {string} message - Le message à afficher
  * @param {boolean} withReload - show the Reload button (states only a reload can leave)
  */
-function showErrorOverlay(message, withReload = false) {
+function showErrorOverlay(message, withReload = false, opts = {}) {
     if (errorOverlay && errorMessage) {
         errorMessage.textContent = message;
+        // #426: a calm screen. The subtitle says what happens next; the code is what
+        // a driver quotes to support. Both default to the generic text / nothing.
+        if (errorSubtitleElement) {
+            errorSubtitleElement.textContent = opts.subtitle || DEFAULT_ERROR_SUBTITLE;
+        }
+        if (errorCodeElement) {
+            errorCodeElement.textContent = opts.code || '';
+            errorCodeElement.style.display = opts.code ? 'block' : 'none';
+        }
+        errorOverlay.classList.toggle('is-waiting', opts.waiting === true);
+        hideStallBadge();
         if (errorReloadButton) {
             errorReloadButton.style.display = withReload ? "inline-block" : "none";
         }
@@ -724,6 +845,7 @@ function postWorkerMessages(json) {
     if (json.hasOwnProperty("aaHeadunitServerRequired")) {
         aaHeadunitServerRequired = json.aaHeadunitServerRequired === true;
     }
+    clientEventsEnabled = json.clientEvents === true;
     port = json.port;
     // B1 control-channel discovery: a build-66+ phone advertises a SECOND
     // WebSocket port dedicated to PING/PONG + touch, so those small control
@@ -793,7 +915,7 @@ function postWorkerMessages(json) {
     
     // Initialiser le worker avec le canvas offscreen
     demuxDecodeWorker.postMessage(
-        {canvas: offscreen, port: port, controlChannelPort: controlChannelPort, action: 'INIT', appVersion: appVersion, broadway: forceBroadway, forceWebCodec: forceWebCodec, width: width, height: height},
+        {canvas: offscreen, port: port, controlChannelPort: controlChannelPort, action: 'INIT', clientEvents: clientEventsEnabled, appVersion: appVersion, broadway: forceBroadway, forceWebCodec: forceWebCodec, width: width, height: height},
         [offscreen]
     );
 
@@ -837,6 +959,8 @@ function postWorkerMessages(json) {
 
             // Marquer le flag pour éviter les actions en double
             isServerShuttingDown = true;
+            // The shutdown screen replaces any badge or pending waiting screen.
+            clearConnectionLostUi();
 
             // Cacher le message waiting
             if (waitingMessageElement) {
@@ -877,23 +1001,75 @@ function postWorkerMessages(json) {
             return;
         }
 
+        // #377: the worker's no-data watchdog went quiet for 3 s and is probing the
+        // phone, socket still open. Badge only: the last picture stays visible.
+        if (e.data.hasOwnProperty('stall')) {
+            const stall = e.data.stall;
+            if (stall.active) {
+                // The picture did not hold: the previous silence is not over.
+                if (recoveryConfirmTimer) {
+                    clearTimeout(recoveryConfirmTimer);
+                    recoveryConfirmTimer = null;
+                }
+                if (!isWaitingForReload) {
+                    // What the waiting screen will say if this stall outlasts 15 s: no reconnect
+                    // has happened yet (a later connectionLost overwrites it).
+                    lastLossFamily = 'ND';
+                    lastLossAttempt = 0;
+                    lastLossReason = 'no data (socket kept open)';
+                    showStallBadge();
+                    // Counted from the silence itself, so the 15 s promise holds even if the
+                    // socket close behind it is slow to complete.
+                    armEscalation(stall.since);
+                    if (escalationDue) {
+                        escalationDue = false;
+                        escalateConnectionLost('timeout');
+                    }
+                }
+            } else if (stall.outcome === 'recovered') {
+                // A live frame is back on the same socket (the worker waits for one, a PONG
+                // alone does not get here). The badge goes; the waiting-screen timer and the
+                // waiting screen itself only go once the picture has held RECOVERY_CONFIRM_MS.
+                hideStallBadge();
+                if (!recoveryConfirmTimer) {
+                    recoveryConfirmTimer = setTimeout(() => {
+                        recoveryConfirmTimer = null;
+                        const ourScreen = overlayShownAt !== 0;
+                        clearConnectionLostUi();
+                        if (ourScreen && !reloadWait) hideErrorOverlay();
+                    }, RECOVERY_CONFIRM_MS);
+                }
+            }
+            return;
+        }
+
+        // #426: the phone's support ID, sent on each video connection.
+        if (e.data.hasOwnProperty('sessionInfo')) {
+            supportId = e.data.sessionInfo.supportId || '';
+            return;
+        }
+
         // 🚨 NOUVEAU: Gérer la perte de connexion
         if (e.data.hasOwnProperty('connectionLost')) {
             console.error('Connection lost to server:', e.data.reason);
-
-            // Cacher le message waiting
-            if (waitingMessageElement) {
-                waitingMessageElement.style.display = "none";
-            }
+            lastLossReason = e.data.reason || '';
+            lastLossAttempt = e.data.reconnectionAttempt || 1;
+            lastLossFamily = e.data.family || 'CL';
 
             // 🚨 Ne pas afficher l'overlay si on est déjà en attente de reload
             // (notre fonction reloadWhenOnline gère déjà l'affichage)
             if (!isWaitingForReload) {
-                // Keep the overlay visible until the stream is confirmed live
-                // again (hidden by videoFrameReceived). No timed auto-hide:
-                // reconnection backoff can outlast any fixed delay, so hiding on
-                // a timer flickers the overlay and masks a still-down connection.
-                showErrorOverlay("Connection lost: " + e.data.reason + ". Reconnecting...");
+                // #377: the socket was closed and the worker reconnects in place.
+                // Keep the last picture (or the 2/3 screen before any picture) with
+                // the discreet badge; the full waiting screen comes only once the
+                // outage is long (OVERLAY_ESCALATE_MS of silence) or a retry failed.
+                // Hidden again by videoFrameReceived, never on a timer.
+                showStallBadge();
+                if (lastLossAttempt >= 2) {
+                    escalateConnectionLost('retry_failed');
+                } else {
+                    armEscalation(e.data.silentSince || Date.now());
+                }
             }
 
             return;
@@ -961,6 +1137,7 @@ function postWorkerMessages(json) {
 
             // Stream is live again — clear any reconnecting overlay, unless a reload
             // is still owed (worker crash, GL freeze): its overlay says so.
+            clearConnectionLostUi();
             if (!reloadWait) hideErrorOverlay();
 
             // Healthy stream: forget past worker crashes (F2 reload budget resets).

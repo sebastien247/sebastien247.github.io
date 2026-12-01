@@ -27,9 +27,9 @@
     <link href="https://fonts.googleapis.com/css2?family=Montserrat:ital,wght@0,100;0,200;0,300;0,400;0,500;0,600;0,700;0,800;0,900;1,100;1,200;1,300;1,400;1,500;1,600;1,700;1,800;1,900&display=swap" rel="stylesheet">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"/>
     <!-- <img src="mute.svg" style="position:fixed;top:calc(50% - 150px);left:calc(50% - 150px);display: none;" id="muteicon"/> -->
-    <link rel="icon" href="favicon.ico?v=26"/>
-    <link rel="stylesheet" href="styles.css?v=26">
-    <link rel="stylesheet" href="feedback.css?v=26">
+    <link rel="icon" href="favicon.ico?v=27"/>
+    <link rel="stylesheet" href="styles.css?v=27">
+    <link rel="stylesheet" href="feedback.css?v=27">
     <!-- Firebase SDK (compat version for simpler integration) -->
     <script src="https://www.gstatic.com/firebasejs/12.6.0/firebase-app-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/12.6.0/firebase-firestore-compat.js"></script>
@@ -105,11 +105,26 @@
     <!-- 🚨 NOUVEAU: Overlay pour les messages d'erreur (toujours au-dessus) -->
     <div id="error-overlay" class="error-overlay" style="display: none;">
         <div class="error-content">
-            <div class="error-icon">⚠️</div>
+            <!-- #426: a calm face instead of a warning sign. -->
+            <svg class="error-face" viewBox="0 0 120 120" aria-hidden="true">
+                <circle cx="60" cy="60" r="54" fill="none" stroke="currentColor" stroke-width="5"/>
+                <path class="error-face-eye" d="M37 50 q8 -8 16 0" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round"/>
+                <path class="error-face-eye" d="M67 50 q8 -8 16 0" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round"/>
+                <path d="M40 74 q20 16 40 0" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round"/>
+            </svg>
             <p id="error-message"></p>
-            <p class="error-subtitle">Please check your connection and try again.</p>
+            <p id="error-subtitle" class="error-subtitle">Check that the phone is nearby and TaaDa is running on it.</p>
+            <div class="error-dots" aria-hidden="true"><span></span><span></span><span></span></div>
             <button id="error-reload" class="error-reload" style="display: none;">Reload</button>
+            <p id="error-code" class="error-code" style="display: none;"></p>
         </div>
+    </div>
+
+    <!-- #377: shown while the link is silent but not yet declared lost. Small, in a
+         corner, never over the middle of the map, no dimming, never takes a touch. -->
+    <div id="stall-badge" class="stall-badge" style="display: none;" role="status">
+        <span class="stall-badge-dot"></span>
+        <span class="stall-badge-text">Reconnecting&hellip;</span>
     </div>
 
     <div class="tesla-container" id="info">
@@ -164,14 +179,14 @@
 </body>
 <!-- <script src="pcm-player.min.js"></script> -->
 <!-- Debug log helpers must load before main.js (used by the ?debug panel buffer). -->
-<script src="debug-log-utils.js?v=26"></script>
-<script src="main.js?v=26"></script>
+<script src="debug-log-utils.js?v=27"></script>
+<script src="main.js?v=27"></script>
 
 <!-- Feedback System Modules -->
-<script src="firebase-config.js?v=26"></script>
-<script src="feedback-service.js?v=26"></script>
-<script src="feedback-dialog.js?v=26"></script>
-<script src="feedback-snackbar.js?v=26"></script>
+<script src="firebase-config.js?v=27"></script>
+<script src="feedback-service.js?v=27"></script>
+<script src="feedback-dialog.js?v=27"></script>
+<script src="feedback-snackbar.js?v=27"></script>
 <script>
     // Initialize Firebase when page loads
     document.addEventListener('DOMContentLoaded', function() {
