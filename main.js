@@ -21,6 +21,7 @@ const demuxDecodeWorker = new Worker("./async_decoder.js" + ASSET_VERSION),
     waitingMessageElement = document.getElementById('waiting-message'),
     errorOverlay = document.getElementById('error-overlay'),
     errorMessage = document.getElementById('error-message'),
+    errorReloadButton = document.getElementById('error-reload'),
     supportedWebCodec = true, //ToDo consider if older browser should be supported or not, ones without WebCodec, since Tesla does support this might not be needed.
     DEFAULT_HTTPS_PORT = 8081,
     MAX_PORT_RETRIES = 5,
@@ -55,17 +56,147 @@ let zoom = Math.max(1, window.innerHeight / 1080),
     // Set from the phone's discovery response: true when the installed Android Auto
     // (>= 17.4) can only start through its developer head unit server.
     aaHeadunitServerRequired = false,
-    isWaitingForReload = false; // 🚨 Flag pour indiquer qu'on attend la connexion pour recharger
+    isWaitingForReload = false, // 🚨 Flag pour indiquer qu'on attend la connexion pour recharger
+    reloadWait = null, // #354: the pending wait for internet, {cancellable, cancel}; one at a time
+    supportId = '', // #426: from the phone's session_info message, quoted on the waiting screen
+    clientEventsEnabled = false; // the phone turns CLIENT_EVENT into PostHog events (discovery flag)
+
+// #377: how long the picture may stay frozen behind the discreet badge before the
+// full waiting screen. The worker closes the socket after 8 s of silence and the
+// first retry comes 2 s after the close. On the real phone (f99be7d9, 01/12) a 10 s
+// outage brought the picture back about 3 s after the link: 15 s lets that retry
+// succeed without the screen (12 s flashed it for a second), and a real outage still
+// gets it. A first retry that fails escalates at once.
+const OVERLAY_ESCALATE_MS = 15000;
+// An unstable link (a few seconds down, a moment up, again and again) must not restart the
+// count above at each returning picture: the silence only counts as over once the picture
+// has held this long. Until then the next stall keeps the first silence as its origin, and
+// a waiting screen already up stays up.
+const RECOVERY_CONFIRM_MS = 5000;
+const stallBadge = document.getElementById('stall-badge');
+const errorCodeElement = document.getElementById('error-code');
+const errorSubtitleElement = document.getElementById('error-subtitle');
+const DEFAULT_ERROR_SUBTITLE = 'Check that the phone is nearby and TaaDa is running on it.';
+let escalateTimer = null;
+let recoveryConfirmTimer = null;
+let escalationDue = false; // the 15 s ran out while a returned picture was still on probation
+let overlayShownAt = 0;
+let overlayCause = '';
+let lastLossReason = '';
+let lastLossAttempt = 0;
+
+let lastLossFamily = 'CL';
+
+function connectionLostCode() {
+    return 'Code ' + lastLossFamily + '-' + lastLossAttempt
+        + (supportId ? ' \u00b7 ID ' + supportId : '');
+}
+
+function showStallBadge() {
+    // Never over a full-screen state of any kind (waiting screen, no internet, worker crash).
+    const overlayUp = errorOverlay && errorOverlay.style.display !== 'none';
+    if (stallBadge && overlayShownAt === 0 && !overlayUp) {
+        stallBadge.style.display = 'flex';
+    }
+}
+
+/** Waiting screen OVERLAY_ESCALATE_MS after the silence began, unless the picture is back first. */
+function armEscalation(silentSince) {
+    if (escalateTimer || overlayShownAt !== 0) {
+        return;
+    }
+    const wait = Math.max(0, OVERLAY_ESCALATE_MS - (Date.now() - silentSince));
+    escalateTimer = setTimeout(() => {
+        escalateTimer = null;
+        if (recoveryConfirmTimer) {
+            // The picture is on screen right now: no screen over it, but the next stall
+            // inside the probation gets it at once.
+            escalationDue = true;
+            return;
+        }
+        escalateConnectionLost('timeout');
+    }, wait);
+}
+
+function hideStallBadge() {
+    if (stallBadge) {
+        stallBadge.style.display = 'none';
+    }
+}
+
+/** Badge to full waiting screen, once the outage is long or a retry failed. */
+function escalateConnectionLost(cause) {
+    if (escalateTimer) {
+        clearTimeout(escalateTimer);
+        escalateTimer = null;
+    }
+    // A reload owed for another reason (no internet, worker crash) has its own text.
+    if (isServerShuttingDown || isWaitingForReload || reloadWait || overlayShownAt !== 0) {
+        return;
+    }
+    hideStallBadge();
+    overlayShownAt = Date.now();
+    overlayCause = cause;
+    showErrorOverlay('Waiting for your phone', false, {
+        subtitle: 'TaaDa reconnects by itself, there is nothing to do.',
+        code: connectionLostCode() + (debug ? ' \u00b7 ' + lastLossReason : ''),
+        waiting: true
+    });
+}
+
+/** The picture is back: drop the badge and the waiting screen, report how long it showed. */
+function clearConnectionLostUi() {
+    if (escalateTimer) {
+        clearTimeout(escalateTimer);
+        escalateTimer = null;
+    }
+    if (recoveryConfirmTimer) {
+        clearTimeout(recoveryConfirmTimer);
+        recoveryConfirmTimer = null;
+    }
+    escalationDue = false;
+    hideStallBadge();
+    if (overlayShownAt !== 0) {
+        // Only to a phone that asked: with a cached older worker the message would reach
+        // the phone as an unknown action.
+        if (clientEventsEnabled) {
+            demuxDecodeWorker.postMessage({action: 'CLIENT_EVENT', event: {
+                kind: 'overlay', duration_ms: Date.now() - overlayShownAt, cause: overlayCause,
+                family: lastLossFamily, attempts: lastLossAttempt
+            }});
+        }
+        overlayShownAt = 0;
+    }
+}
 
 canvasElement.style.display = "none";
 
 /**
  * 🚨 NOUVEAU: Affiche un message d'erreur dans l'overlay permanent
  * @param {string} message - Le message à afficher
+ * @param {boolean} withReload - show the Reload button (states only a reload can leave)
  */
-function showErrorOverlay(message) {
+function showErrorOverlay(message, withReload = false, opts = {}) {
     if (errorOverlay && errorMessage) {
         errorMessage.textContent = message;
+        // #426: a calm screen. The subtitle says what happens next; the code is what
+        // a driver quotes to support. Both default to the generic text / nothing.
+        if (errorSubtitleElement) {
+            errorSubtitleElement.textContent = opts.subtitle || DEFAULT_ERROR_SUBTITLE;
+        }
+        if (errorCodeElement) {
+            errorCodeElement.textContent = opts.code || '';
+            errorCodeElement.style.display = opts.code ? 'block' : 'none';
+        }
+        errorOverlay.classList.toggle('is-waiting', opts.waiting === true);
+        hideStallBadge();
+        if (errorReloadButton) {
+            errorReloadButton.style.display = withReload ? "inline-block" : "none";
+        }
+        // The feedback snackbar (bottom right, z-index 10000, 10 s after each load) sits
+        // above this overlay and covered the button on a 773x601 window. With a button
+        // to press, the overlay goes above it.
+        errorOverlay.style.zIndex = withReload ? "10001" : "";
         errorOverlay.style.display = "flex";
     } else {
         console.error('Error overlay elements not found');
@@ -81,6 +212,73 @@ function hideErrorOverlay() {
     }
 }
 
+// The Reload button of the error overlay. It never navigates blindly: the page is
+// hosted on the internet, so a reload without coverage would replace it with the
+// browser's own error page. reloadWhenOnline reloads now if app.taada.top answers,
+// otherwise as soon as it does.
+if (errorReloadButton) {
+    // Once a stream has been shown, the body's touch handlers call preventDefault
+    // (touches go to Android Auto), which would swallow this click. Today the button
+    // only shows for a worker that never loaded (no stream yet); this keeps it alive
+    // for any later caller.
+    ['touchstart', 'touchmove', 'touchend', 'touchcancel'].forEach((type) => {
+        errorReloadButton.addEventListener(type, (e) => e.stopPropagation(), { passive: true });
+    });
+    errorReloadButton.addEventListener('click', () => {
+        showErrorOverlay("Reloading...");
+        reloadWhenOnline('manual reload');
+    });
+}
+
+// F2 (audit 2026-07-07): a Worker that never loads (importScripts failing on a
+// flaky car network, Decoder.js is 290 KB) previously died SILENTLY: no watchdogs,
+// no reconnect, the UI parked on "2/3" forever and only a manual reload
+// recovered. Reload (when online) up to twice per tab session; a third crash
+// is deterministic, so surface it instead of reload-looping.
+// An `error` event AFTER the worker loaded is different: an uncaught exception in
+// one of its handlers, which the worker survives (its sockets, timers and watchdogs
+// keep running). Reloading for it would interrupt a healthy stream, and without
+// internet park it behind an overlay, so it is only logged, as production does.
+const WORKER_CRASH_KEY = 'taada_worker_crashes';
+let workerLoaded = false;
+let workerErrorCount = 0;
+demuxDecodeWorker.addEventListener('message', function onWorkerReady(e) {
+    if (e.data && e.data.workerReady) {
+        workerLoaded = true;
+        demuxDecodeWorker.removeEventListener('message', onWorkerReady);
+    }
+});
+demuxDecodeWorker.addEventListener('error', (e) => {
+    const detail = (e && e.message) ? e.message
+        : ('script error' + (e && e.filename ? ' @ ' + e.filename + ':' + (e.lineno || '?') : ''));
+    if (workerLoaded) {
+        // Three, then one in fifty: a throw on every frame would flood the log ring
+        // and its localStorage write.
+        workerErrorCount++;
+        if (workerErrorCount <= 3 || workerErrorCount % 50 === 0) {
+            appendDebugLog({ ts: Date.now(), msg: '[worker-error] #' + workerErrorCount + ' ' + detail });
+        }
+        return;
+    }
+    appendDebugLog({ ts: Date.now(), msg: '[worker-crash] ' + detail });
+    // Without sessionStorage nothing can be counted: no automatic reload at all,
+    // rather than a reload loop.
+    let crashes = 3;
+    try {
+        const counted = parseInt(sessionStorage.getItem(WORKER_CRASH_KEY) || '0', 10) + 1;
+        sessionStorage.setItem(WORKER_CRASH_KEY, String(counted));
+        crashes = counted; // only once the write went through: a read-only storage would count 1 forever
+    } catch (err) { /* storage unavailable */ }
+    if (crashes <= 2) {
+        reloadWhenOnline('worker crashed: ' + detail);
+    } else {
+        // The overlay cannot scroll: keep the text short enough for the Reload button
+        // to stay on a 773x601 window.
+        showErrorOverlay('Video engine failed to load repeatedly (' + String(detail).slice(0, 120)
+            + '). Check the phone connection, then tap Reload.', true);
+    }
+});
+
 /**
  * Vérifie si le serveur est accessible
  * @returns {Promise<boolean>} True si le serveur est accessible
@@ -91,8 +289,12 @@ async function checkServerReachability() {
         const timeoutId = setTimeout(() => controller.abort(), 3000);
 
         // Essayer de ping le serveur principal
+        // no-store: Chromium can answer a HEAD from a cached GET of the same URL
+        // (GitHub Pages sends max-age=600), which would say "online" in a car that
+        // lost coverage minutes ago, and the reload would land on an error page.
         const response = await fetch(`https://app.taada.top`, {
             method: 'HEAD',
+            cache: 'no-store',
             signal: controller.signal
         });
 
@@ -106,20 +308,34 @@ async function checkServerReachability() {
 
 /**
  * Attend que la connexion internet revienne
- * @returns {Promise<void>} Se résout quand la connexion est rétablie
+ * @param {string} message - Overlay text shown while waiting
+ * @param {boolean} cancellable - true when the reload is optional: the stream itself can
+ *        resume first (#354). false when only a reload can repair the page.
+ * @param {string} reason - why the reload is wanted, kept on the wait
+ * @returns {Promise<boolean>} true once internet is back, false when the wait was cancelled
  */
-function waitForConnection() {
+function waitForConnection(message, cancellable, reason) {
     return new Promise((resolve) => {
         console.log('Waiting for internet connection...');
-        showErrorOverlay("No internet connection. Waiting to reconnect...");
+        showErrorOverlay(message);
 
         let checkInterval;
         let isChecking = false;
+        let done = false;
+        const wait = { cancellable: cancellable, reason: reason, message: message, cancel: () => finish(false) };
+        const finish = (online) => {
+            if (done) return;
+            done = true;
+            clearInterval(checkInterval);
+            window.removeEventListener('online', checkConnection);
+            if (reloadWait === wait) reloadWait = null;
+            resolve(online);
+        };
 
         // Fonction pour vérifier la connexion
         const checkConnection = async () => {
             // Éviter les vérifications concurrentes
-            if (isChecking) return;
+            if (isChecking || done) return;
             isChecking = true;
 
             console.log('Checking connection... navigator.onLine =', navigator.onLine);
@@ -128,19 +344,17 @@ function waitForConnection() {
                 const isReachable = await checkServerReachability();
                 console.log('Server reachable:', isReachable);
 
-                if (isReachable) {
+                if (isReachable && !done) {
                     // Connexion rétablie !
-                    if (checkInterval) {
-                        clearInterval(checkInterval);
-                    }
-                    window.removeEventListener('online', checkConnection);
                     showErrorOverlay("Connection restored. Reloading...");
-                    resolve();
+                    finish(true);
                 }
             }
 
             isChecking = false;
         };
+
+        reloadWait = wait;
 
         // Vérifier périodiquement toutes les 2 secondes
         checkInterval = setInterval(checkConnection, 2000);
@@ -157,8 +371,12 @@ function waitForConnection() {
  * Recharge la page seulement quand internet est disponible
  * Attend si nécessaire que la connexion revienne
  * @param {string} reason - Raison du rechargement (pour les logs)
+ * @param {boolean} reconnectLocally - #354: the phone only restarted its service, so
+ *        the stream can come back without a reload. With no internet the worker is told
+ *        to reconnect to the phone (the stream is local), and the first video frame
+ *        cancels the pending reload. With internet nothing changes: the page reloads.
  */
-async function reloadWhenOnline(reason = 'Unknown') {
+async function reloadWhenOnline(reason = 'Unknown', reconnectLocally = false) {
     console.log(`Reload requested: ${reason}`);
 
     // 🚨 Marquer qu'on est en attente de reload
@@ -178,7 +396,27 @@ async function reloadWhenOnline(reason = 'Unknown') {
 
     // Pas de connexion ou serveur injoignable, attendre
     console.log('No connection or server unreachable, waiting...');
-    await waitForConnection();
+    if (reconnectLocally) {
+        isServerShuttingDown = false;
+        demuxDecodeWorker.postMessage({action: 'RECONNECT_LOCAL'});
+        // A wait is already polling, for an earlier shutdown or for a reload that is
+        // owed anyway (worker crash, GL freeze): it covers this shutdown too. Put its
+        // own text back over "Server disconnected. Checking connection...".
+        if (reloadWait) {
+            showErrorOverlay(reloadWait.message);
+            return;
+        }
+    } else if (reloadWait) {
+        // Only a reload repairs this one. An identical wait is already running, or an
+        // optional one (shutdown) is: replace that one so no video frame can cancel it.
+        if (!reloadWait.cancellable) return;
+        reloadWait.cancel();
+    }
+
+    const online = await waitForConnection(
+        reconnectLocally ? "Phone disconnected. Reconnecting..." : "No internet connection. The page reloads as soon as it is back.",
+        reconnectLocally, reason);
+    if (!online) return;
 
     // Une fois la connexion rétablie, attendre 1 seconde puis recharger
     setTimeout(() => {
@@ -304,10 +542,8 @@ function convertToCanvasCoordinates(screenX, screenY) {
     const imageWidth = width - (widthMargin || 0);
     const imageHeight = height - (heightMargin || 0);
     
-    // Calculer les facteurs de zoom appliqués (même logique que updateCanvasSize)
-    const zoomFactorWidth = window.innerWidth / imageWidth;
-    const zoomFactorHeight = window.innerHeight / imageHeight;
-    const actualZoomFactor = Math.min(zoomFactorWidth, zoomFactorHeight);
+    // Same zoom as updateCanvasSize, so a tap lands where the picture is drawn
+    const actualZoomFactor = displayZoom(imageWidth, imageHeight);
     
     // Taille réelle de l'image affichée après zoom
     const displayedImageWidth = imageWidth * actualZoomFactor;
@@ -358,8 +594,55 @@ function abortFetching() {
  * @param {AbortController} controller - Le contrôleur d'abandon
  * @returns {Promise} Promise qui se résout avec les données ou se rejette
  */
+/**
+ * Tesla software 2026.26 (Chromium 148) raised the browser's devicePixelRatio
+ * from 1.0 to about 1.5 without changing the panel, so innerWidth/innerHeight
+ * now count about two thirds of the physical pixels. Reporting them as-is makes
+ * Android Auto lay out a 773x601 picture that the browser then upscales 1.53x.
+ * With ?hidpi=1 the page sends the physical size itself. Without it the page
+ * sends CSS pixels plus its dpr, and an APK that knows #366 scales the window
+ * and the interface density itself; older APKs ignore the dpr (issue #366).
+ */
+function discoveryViewport() {
+    const dpr = findGetParameter("hidpi") === "1" ? (window.devicePixelRatio || 1) : 1;
+    return {
+        w: Math.round(window.innerWidth * dpr),
+        h: Math.round(window.innerHeight * dpr),
+        dpr: dpr
+    };
+}
+
+/**
+ * One debug-panel line with everything needed to judge sharpness from a photo:
+ * effectiveScale > 1 means the browser upscales the Android Auto picture.
+ */
+function logGeometry() {
+    const sent = discoveryViewport();
+    const contentW = width - (widthMargin || 0);
+    const contentH = height - (heightMargin || 0);
+    const realDpr = window.devicePixelRatio || 1;
+    const physicalW = window.innerWidth * realDpr;
+    const effectiveScale = contentW > 0 ? Math.round(physicalW / contentW * 100) / 100 : 0;
+    appendDebugLog({ ts: Date.now(), msg: 'geom: css=' + window.innerWidth + 'x' + window.innerHeight
+        + ' dpr=' + Math.round(realDpr * 100) / 100
+        + ' hidpi=' + (findGetParameter("hidpi") || 'auto')
+        + ' sent=' + sent.w + 'x' + sent.h
+        + ' stream=' + width + 'x' + height
+        + ' margins=' + (widthMargin || 0) + 'x' + (heightMargin || 0)
+        + ' content=' + contentW + 'x' + contentH
+        + ' scale=x' + effectiveScale });
+}
+
 async function tryPort(port, controller) {
-    const urlToFetch = `https://taada.top:${port}/getsocketport?w=${window.innerWidth}&h=${window.innerHeight}&webcodec=${supportedWebCodec}`;
+    const viewport = discoveryViewport();
+    // ?hidpi=1: w/h are physical. ?hidpi=0: the phone must not scale. Absent: the phone decides.
+    const hidpiParam = findGetParameter("hidpi");
+    const hidpiQuery = hidpiParam === "1" || hidpiParam === "0" ? `&hidpi=${hidpiParam}` : "";
+    const realDpr = Math.round((window.devicePixelRatio || 1) * 100) / 100;
+    const screenW = window.screen ? screen.width : 0;
+    const screenH = window.screen ? screen.height : 0;
+    const urlToFetch = `https://taada.top:${port}/getsocketport?w=${viewport.w}&h=${viewport.h}&webcodec=${supportedWebCodec}`
+        + `&dpr=${realDpr}${hidpiQuery}&sw=${screenW}&sh=${screenH}`;
     
     console.log(`Trying port ${port}...`);
     
@@ -477,26 +760,41 @@ function findGetParameter(parameterName) {
 /**
  * Ajuste la taille d'affichage du canvas pour maximiser l'utilisation de l'écran
  */
+/**
+ * True when the phone drew the content at the window's physical size: an APK that scales by
+ * the dpr this page sends, or ?hidpi=1. Only happens when the stream is at least that big
+ * (1080p on a Tesla 2026.26 window). At 720p the phone draws 924x720 for a 1183x920 window:
+ * that picture must still be scaled. Older APKs draw the CSS size, so this stays false.
+ */
+function isPixelExact(imageWidth, imageHeight) {
+    if (findGetParameter("hidpi") === "0" || !(window.devicePixelRatio > 1)) return false;
+    const dpr = window.devicePixelRatio;
+    return Math.abs(imageWidth - window.innerWidth * dpr) <= 2
+        && Math.abs(imageHeight - window.innerHeight * dpr) <= 2;
+}
+
+/**
+ * CSS pixels per stream pixel. Default: "contain" the Android Auto content in the window.
+ * Pixel-exact: one stream pixel per device pixel; any other factor, even 0.9997, makes the
+ * browser resample the whole picture (measured on a live phone: half the text sharpness).
+ */
+function displayZoom(imageWidth, imageHeight) {
+    if (isPixelExact(imageWidth, imageHeight)) {
+        return 1 / window.devicePixelRatio;
+    }
+    return Math.min(window.innerWidth / imageWidth, window.innerHeight / imageHeight);
+}
+
 function updateCanvasSize() {
-    // Taille réelle de l'image dans le canvas (sans les marges)
     const imageWidth = width - (widthMargin || 0);
     const imageHeight = height - (heightMargin || 0);
-    
-    // Calculer les facteurs de zoom nécessaires pour chaque dimension
-    const zoomFactorWidth = window.innerWidth / imageWidth;
-    const zoomFactorHeight = window.innerHeight / imageHeight;
-    
-    // Choisir le facteur de zoom le plus petit pour que l'image soit entièrement visible
-    // (comportement "contain" - l'image remplit au maximum une dimension sans déborder)
-    if (zoomFactorWidth <= zoomFactorHeight) {
-        // On zoom en largeur : l'image remplira horizontalement, des bandes noires possibles verticalement
-        canvasElement.style.width = `${width * zoomFactorWidth}px`;
-        canvasElement.style.height = '';
-    } else {
-        // On zoom en hauteur : l'image remplira verticalement, des bandes noires possibles horizontalement
-        canvasElement.style.height = `${height * zoomFactorHeight}px`;
-        canvasElement.style.width = '';
-    }
+    const zoom = displayZoom(imageWidth, imageHeight);
+    canvasElement.style.width = `${width * zoom}px`;
+    canvasElement.style.height = `${height * zoom}px`;
+    // At a fractional devicePixelRatio (Tesla: 1.53) Chromium still filters a canvas laid
+    // out 1:1, which halved text sharpness on a live phone. Nearest-neighbour is the identity
+    // at 1:1, so it only removes that filter; never set it when the picture is scaled.
+    canvasElement.style.imageRendering = isPixelExact(imageWidth, imageHeight) ? 'pixelated' : '';
 }
 
 function postWorkerMessages(json) {  
@@ -547,6 +845,7 @@ function postWorkerMessages(json) {
     if (json.hasOwnProperty("aaHeadunitServerRequired")) {
         aaHeadunitServerRequired = json.aaHeadunitServerRequired === true;
     }
+    clientEventsEnabled = json.clientEvents === true;
     port = json.port;
     // B1 control-channel discovery: a build-66+ phone advertises a SECOND
     // WebSocket port dedicated to PING/PONG + touch, so those small control
@@ -582,6 +881,7 @@ function postWorkerMessages(json) {
         
         updateCanvasSize();
     }
+    logGeometry();
 
     if (json.hasOwnProperty("buildversion")) {
         appVersion = parseInt(json.buildversion);
@@ -615,7 +915,7 @@ function postWorkerMessages(json) {
     
     // Initialiser le worker avec le canvas offscreen
     demuxDecodeWorker.postMessage(
-        {canvas: offscreen, port: port, controlChannelPort: controlChannelPort, action: 'INIT', appVersion: appVersion, broadway: forceBroadway, forceWebCodec: forceWebCodec, width: width, height: height},
+        {canvas: offscreen, port: port, controlChannelPort: controlChannelPort, action: 'INIT', clientEvents: clientEventsEnabled, appVersion: appVersion, broadway: forceBroadway, forceWebCodec: forceWebCodec, width: width, height: height},
         [offscreen]
     );
 
@@ -653,8 +953,14 @@ function postWorkerMessages(json) {
         if (e.data.hasOwnProperty('serverShutdown')) {
             console.warn('Server shutdown detected:', e.data.reason);
 
+            // The phone announces a restart twice, 500 ms apart (restartService, then
+            // onDestroy). The first one is being handled: one reload request, not two.
+            if (isServerShuttingDown) return;
+
             // Marquer le flag pour éviter les actions en double
             isServerShuttingDown = true;
+            // The shutdown screen replaces any badge or pending waiting screen.
+            clearConnectionLostUi();
 
             // Cacher le message waiting
             if (waitingMessageElement) {
@@ -665,7 +971,7 @@ function postWorkerMessages(json) {
             showErrorOverlay("Server disconnected. Checking connection...");
 
             setTimeout(() => {
-                reloadWhenOnline('Server shutdown');
+                reloadWhenOnline('Server shutdown', true);
             }, 3000);
 
             return;
@@ -695,23 +1001,75 @@ function postWorkerMessages(json) {
             return;
         }
 
+        // #377: the worker's no-data watchdog went quiet for 3 s and is probing the
+        // phone, socket still open. Badge only: the last picture stays visible.
+        if (e.data.hasOwnProperty('stall')) {
+            const stall = e.data.stall;
+            if (stall.active) {
+                // The picture did not hold: the previous silence is not over.
+                if (recoveryConfirmTimer) {
+                    clearTimeout(recoveryConfirmTimer);
+                    recoveryConfirmTimer = null;
+                }
+                if (!isWaitingForReload) {
+                    // What the waiting screen will say if this stall outlasts 15 s: no reconnect
+                    // has happened yet (a later connectionLost overwrites it).
+                    lastLossFamily = 'ND';
+                    lastLossAttempt = 0;
+                    lastLossReason = 'no data (socket kept open)';
+                    showStallBadge();
+                    // Counted from the silence itself, so the 15 s promise holds even if the
+                    // socket close behind it is slow to complete.
+                    armEscalation(stall.since);
+                    if (escalationDue) {
+                        escalationDue = false;
+                        escalateConnectionLost('timeout');
+                    }
+                }
+            } else if (stall.outcome === 'recovered') {
+                // A live frame is back on the same socket (the worker waits for one, a PONG
+                // alone does not get here). The badge goes; the waiting-screen timer and the
+                // waiting screen itself only go once the picture has held RECOVERY_CONFIRM_MS.
+                hideStallBadge();
+                if (!recoveryConfirmTimer) {
+                    recoveryConfirmTimer = setTimeout(() => {
+                        recoveryConfirmTimer = null;
+                        const ourScreen = overlayShownAt !== 0;
+                        clearConnectionLostUi();
+                        if (ourScreen && !reloadWait) hideErrorOverlay();
+                    }, RECOVERY_CONFIRM_MS);
+                }
+            }
+            return;
+        }
+
+        // #426: the phone's support ID, sent on each video connection.
+        if (e.data.hasOwnProperty('sessionInfo')) {
+            supportId = e.data.sessionInfo.supportId || '';
+            return;
+        }
+
         // 🚨 NOUVEAU: Gérer la perte de connexion
         if (e.data.hasOwnProperty('connectionLost')) {
             console.error('Connection lost to server:', e.data.reason);
-
-            // Cacher le message waiting
-            if (waitingMessageElement) {
-                waitingMessageElement.style.display = "none";
-            }
+            lastLossReason = e.data.reason || '';
+            lastLossAttempt = e.data.reconnectionAttempt || 1;
+            lastLossFamily = e.data.family || 'CL';
 
             // 🚨 Ne pas afficher l'overlay si on est déjà en attente de reload
             // (notre fonction reloadWhenOnline gère déjà l'affichage)
             if (!isWaitingForReload) {
-                // Keep the overlay visible until the stream is confirmed live
-                // again (hidden by videoFrameReceived). No timed auto-hide:
-                // reconnection backoff can outlast any fixed delay, so hiding on
-                // a timer flickers the overlay and masks a still-down connection.
-                showErrorOverlay("Connection lost: " + e.data.reason + ". Reconnecting...");
+                // #377: the socket was closed and the worker reconnects in place.
+                // Keep the last picture (or the 2/3 screen before any picture) with
+                // the discreet badge; the full waiting screen comes only once the
+                // outage is long (OVERLAY_ESCALATE_MS of silence) or a retry failed.
+                // Hidden again by videoFrameReceived, never on a timer.
+                showStallBadge();
+                if (lastLossAttempt >= 2) {
+                    escalateConnectionLost('retry_failed');
+                } else {
+                    armEscalation(e.data.silentSince || Date.now());
+                }
             }
 
             return;
@@ -748,6 +1106,21 @@ function postWorkerMessages(json) {
         if (e.data.hasOwnProperty('connectionProgress')) {
             const progress = e.data.connectionProgress;
             updateConnectionProgress(progress.step, progress.message);
+            // #354: reconnected locally after a phone shutdown, the socket is back and
+            // only the picture is missing (Android Auto not projecting yet). Show the
+            // 2/3 screen and its guidance, as the reload would have.
+            if (progress.step === 2 && reloadWait && reloadWait.cancellable && waitingMessageElement) {
+                waitingMessageElement.style.display = "flex";
+                hideErrorOverlay();
+            }
+        }
+
+        // F3: the worker declared the GL context unrecoverable (silent loss, no
+        // restore for 15s). Only a page reload rebuilds the canvas pipeline.
+        if (e.data.hasOwnProperty('fatalFreeze')) {
+            appendDebugLog({ ts: Date.now(), msg: '[fatal-freeze] ' + e.data.fatalFreeze });
+            reloadWhenOnline('fatal freeze: ' + e.data.fatalFreeze);
+            return;
         }
 
         // Hide the waiting message when first video frame is received
@@ -755,8 +1128,20 @@ function postWorkerMessages(json) {
             console.log("Video frame received message received!", e.data);
             videoFrameReceived = true;
 
-            // Stream is live again — clear any reconnecting overlay.
-            hideErrorOverlay();
+            // #354: the stream came back locally while the page was waiting for
+            // internet to reload after a phone shutdown. Drop that reload.
+            if (reloadWait && reloadWait.cancellable) {
+                reloadWait.cancel();
+                isWaitingForReload = false;
+            }
+
+            // Stream is live again — clear any reconnecting overlay, unless a reload
+            // is still owed (worker crash, GL freeze): its overlay says so.
+            clearConnectionLostUi();
+            if (!reloadWait) hideErrorOverlay();
+
+            // Healthy stream: forget past worker crashes (F2 reload budget resets).
+            try { sessionStorage.removeItem(WORKER_CRASH_KEY); } catch (err) { /* ignore */ }
 
             // Update to step 3/3 - Stream ready
             updateConnectionProgress(3, '3/3 - Stream ready!');
@@ -1521,6 +1906,15 @@ demuxDecodeWorker.addEventListener('message', (e) => {
     }
     if (e && e.data && e.data.hasOwnProperty('metrics')) {
         handleWorkerMetrics(e.data.metrics);
+        // The WebGL context came back after all while the page was waiting for internet
+        // to reload for a fatal freeze: drop that reload. glLost alone decides: on a
+        // still Android Auto screen no frame is drawn for long after the restore.
+        if (e.data.metrics.glLost === false && reloadWait
+            && String(reloadWait.reason).indexOf('fatal freeze') === 0) {
+            reloadWait.cancel();
+            isWaitingForReload = false;
+            hideErrorOverlay();
+        }
     }
 });
 

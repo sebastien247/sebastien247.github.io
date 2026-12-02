@@ -65,6 +65,8 @@ canvas, video {
     display: flex;
     justify-content: center;
     align-items: center;
+    /* #426: the original black, so the screen never reads as a system crash screen;
+       the calm wording and the face carry the change, not the colour. */
     background: rgba(0, 0, 0, 0.9);
     z-index: 9999;
     pointer-events: none;
@@ -74,6 +76,7 @@ canvas, video {
     padding: 40px 60px;
     max-width: 100%;
     text-align: center;
+    color: #fff;
     /* Remove red background
     background: rgba(232, 33, 39, 0.95);
     border: 3px solid #E82127;
@@ -82,10 +85,89 @@ canvas, video {
     animation: errorPulse 2s ease-in-out infinite;*/
 }
 
-.error-icon {
-    font-size: 4em;
-    margin-bottom: 20px;
-    animation: shake 0.5s ease-in-out infinite;
+/* #426: a friendly face, slowly breathing, never shaking. */
+.error-face {
+    width: 110px;
+    height: 110px;
+    margin-bottom: 22px;
+    color: rgba(255, 255, 255, 0.75);
+    animation: faceBreathe 3.2s ease-in-out infinite;
+}
+
+.error-face-eye {
+    transform-origin: center 48px;
+    animation: faceBlink 5s ease-in-out infinite;
+}
+
+.error-dots {
+    display: none;
+    justify-content: center;
+    gap: 10px;
+    margin-top: 22px;
+}
+
+.error-overlay.is-waiting .error-dots {
+    display: flex;
+}
+
+.error-dots span {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.85);
+    opacity: 0.3;
+    animation: waitDot 1.4s ease-in-out infinite;
+}
+
+.error-dots span:nth-child(2) { animation-delay: 0.2s; }
+.error-dots span:nth-child(3) { animation-delay: 0.4s; }
+
+@keyframes faceBreathe {
+    0%, 100% { transform: scale(1); opacity: 0.9; }
+    50% { transform: scale(1.04); opacity: 1; }
+}
+
+@keyframes faceBlink {
+    0%, 92%, 100% { transform: scaleY(1); }
+    95% { transform: scaleY(0.2); }
+}
+
+@keyframes waitDot {
+    0%, 100% { opacity: 0.3; }
+    50% { opacity: 1; }
+}
+
+/* #377: the discreet "reconnecting" badge. A corner, no dim, no touch taken,
+   above the picture and below the waiting screen. */
+.stall-badge {
+    position: fixed;
+    top: 14px;
+    right: 14px;
+    z-index: 9000;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    background: rgba(14, 26, 44, 0.72);
+    color: #dfe8f5;
+    font-size: 14px;
+    font-weight: 500;
+    pointer-events: none;
+}
+
+.stall-badge-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #9fc3ff;
+    animation: waitDot 1.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .error-face, .error-face-eye, .error-dots span, .stall-badge-dot {
+        animation: none;
+    }
 }
 
 .error-content p {
@@ -96,12 +178,37 @@ canvas, video {
     line-height: 1.4;
 }
 
-.error-subtitle {
+/* The overlay lets touches through to the stream (pointer-events: none above);
+   its Reload button must take them. */
+.error-reload {
+    pointer-events: auto;
+    margin-top: 30px;
+    padding: 18px 60px;
+    font-size: 1.6em;
+    font-weight: 600;
+    color: #000;
+    background: #fff;
+    border: 0;
+    border-radius: 12px;
+    cursor: pointer;
+}
+
+.error-content .error-subtitle {
     font-size: 1.2em;
     font-weight: 400;
     color: rgba(255, 255, 255, 0.8);
     margin-top: 15px;
     text-shadow: 0 1px 5px rgba(0, 0, 0, 0.3);
+}
+
+/* What a driver reads to support: reason family, attempt, support ID. */
+.error-content .error-code {
+    margin-top: 26px;
+    font-size: 0.95em;
+    font-weight: 500;
+    letter-spacing: 0.06em;
+    color: rgba(255, 255, 255, 0.55);
+    text-shadow: none;
 }
 
 @keyframes errorPulse {
