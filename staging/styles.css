@@ -673,7 +673,9 @@ canvas, video {
     box-shadow: 0 15px 35px rgba(0, 194, 177, 0.5);
 }
 
-.qr-code img {
+.qr-code img,
+.qr-code svg {
+    display: block;
     width: 150px;
     height: 150px;
 }
