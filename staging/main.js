@@ -79,7 +79,18 @@ const RECOVERY_CONFIRM_MS = 5000;
 const stallBadge = document.getElementById('stall-badge');
 const errorCodeElement = document.getElementById('error-code');
 const errorSubtitleElement = document.getElementById('error-subtitle');
-const DEFAULT_ERROR_SUBTITLE = 'Check that the phone is nearby and TaaDa is running on it.';
+/** Text of the page in the car's language (#669, i18n.js); the key itself if i18n.js is absent. */
+function tr(key, vars) {
+    return window.TaadaI18n ? window.TaadaI18n.t(key, vars) : key;
+}
+
+// Worker progress texts are English; shown through their key.
+const PROGRESS_KEYS = {
+    '2/3 - Socket connected, waiting for stream...': 'status.socketConnected',
+    '3/3 - First frame received!': 'status.firstFrame'
+};
+
+const DEFAULT_ERROR_SUBTITLE = tr('overlay.subtitle');
 let escalateTimer = null;
 let recoveryConfirmTimer = null;
 let escalationDue = false; // the 15 s ran out while a returned picture was still on probation
@@ -140,8 +151,8 @@ function escalateConnectionLost(cause) {
     hideStallBadge();
     overlayShownAt = Date.now();
     overlayCause = cause;
-    showErrorOverlay('Waiting for your phone', false, {
-        subtitle: 'TaaDa reconnects by itself, there is nothing to do.',
+    showErrorOverlay(tr('overlay.waitingPhone'), false, {
+        subtitle: tr('overlay.reconnectsAlone'),
         code: connectionLostCode() + (debug ? ' \u00b7 ' + lastLossReason : ''),
         waiting: true
     });
@@ -317,7 +328,7 @@ if (errorReloadButton) {
         errorReloadButton.addEventListener(type, (e) => e.stopPropagation(), { passive: true });
     });
     errorReloadButton.addEventListener('click', () => {
-        showErrorOverlay("Reloading...");
+        showErrorOverlay(tr('overlay.reloading'));
         reloadWhenOnline('manual reload');
     });
 }
@@ -366,8 +377,7 @@ demuxDecodeWorker.addEventListener('error', (e) => {
     } else {
         // The overlay cannot scroll: keep the text short enough for the Reload button
         // to stay on a 773x601 window.
-        showErrorOverlay('Video engine failed to load repeatedly (' + String(detail).slice(0, 120)
-            + '). Check the phone connection, then tap Reload.', true);
+        showErrorOverlay(tr('overlay.engineFailed', { detail: String(detail).slice(0, 120) }), true);
     }
 });
 
@@ -438,7 +448,7 @@ function waitForConnection(message, cancellable, reason) {
 
                 if (isReachable && !done) {
                     // Connexion rétablie !
-                    showErrorOverlay("Connection restored. Reloading...");
+                    showErrorOverlay(tr('overlay.restored'));
                     finish(true);
                 }
             }
@@ -507,7 +517,7 @@ async function reloadWhenOnline(reason = 'Unknown', reconnectLocally = false) {
     }
 
     const online = await waitForConnection(
-        reconnectLocally ? "Phone disconnected. Reconnecting..." : "No internet connection. The page reloads as soon as it is back.",
+        reconnectLocally ? tr('overlay.phoneDisconnected') : tr('overlay.noInternet'),
         reconnectLocally, reason);
     if (!online) return;
 
@@ -781,7 +791,7 @@ async function checkPhone() {
     console.log('Starting server discovery...');
 
     // Step 1/3: Server Discovery
-    updateConnectionProgress(1, '1/3 - Discovering server...');
+    updateConnectionProgress(1, tr('status.discovering'));
 
     controller = new AbortController();
 
@@ -808,7 +818,7 @@ async function checkPhone() {
                 console.log(`Server found on port ${result.port}, processing response...`);
 
                 // Update progress: Server found, moving to next step
-                updateConnectionProgress(1, '1/3 - Server found!');
+                updateConnectionProgress(1, tr('status.serverFound'));
 
                 postWorkerMessages(json);
                 return; // Succès, arrêter la recherche
@@ -830,7 +840,7 @@ async function checkPhone() {
         /*if (warningElement) {
             warningElement.style.display = "block";
             logElement.style.display = "none";
-            warningElement.innerText = "Unable to connect to server. Please check that TaaDa is running.";
+            warningElement.innerText = tr('warn.cannotConnect');
         }*/
         
         // Réessayer après un délai
@@ -985,7 +995,7 @@ function postWorkerMessages(json) {
         appVersion = parseInt(json.buildversion);
         if (latestVersion > parseInt(json.buildversion)) {
             if (parseInt(localStorage.getItem("showupdate")) !== latestVersion) {
-                alert("There is a new version in playstore, please update your app.");
+                alert(tr('alert.newVersion'));
                 localStorage.setItem("showupdate", latestVersion);
             }
         }
@@ -995,7 +1005,7 @@ function postWorkerMessages(json) {
     // was edited directly in the io repo and is repatriated here (F14, audit
     // 2026-07-07) so a redeploy from this repo no longer regresses the gate to 65.
     if (appVersion < 73) {
-        alert("You need to run TaaDa 2.6.4 (build 73) or newer to use this page. Your current build is " + appVersion + ", please update.\n\nIf the problem persists, contact me at seb.duboc.dev @ gmail.com");
+        alert(tr('alert.tooOld', { build: appVersion }));
         //return;
     }
 
@@ -1053,14 +1063,14 @@ function postWorkerMessages(json) {
         console.log("Showing waiting message");
         waitingMessageElement.style.display = "flex";
         // Step 2/3: Socket connection will be handled by worker
-        updateConnectionProgress(2, '2/3 - Connecting to stream...');
+        updateConnectionProgress(2, tr('status.connectingStream'));
     } else {
         console.error("waitingMessageElement is null, trying to get it again");
         waitingMessageElement = document.getElementById('waiting-message');
         if (waitingMessageElement) {
             console.log("Got waitingMessageElement, showing it");
             waitingMessageElement.style.display = "flex";
-            updateConnectionProgress(2, '2/3 - Connecting to stream...');
+            updateConnectionProgress(2, tr('status.connectingStream'));
         } else {
             console.error("waitingMessageElement still not found");
         }
@@ -1087,7 +1097,7 @@ function postWorkerMessages(json) {
             }
 
             // 🚨 Afficher l'overlay d'erreur permanent
-            showErrorOverlay("Server disconnected. Checking connection...");
+            showErrorOverlay(tr('overlay.serverDisconnected'));
 
             setTimeout(() => {
                 reloadWhenOnline('Server shutdown', true);
@@ -1229,7 +1239,8 @@ function postWorkerMessages(json) {
         // Handle connection progress updates from worker
         if (e.data.hasOwnProperty('connectionProgress')) {
             const progress = e.data.connectionProgress;
-            updateConnectionProgress(progress.step, progress.message);
+            updateConnectionProgress(progress.step,
+                PROGRESS_KEYS[progress.message] ? tr(PROGRESS_KEYS[progress.message]) : progress.message);
             // #354: reconnected locally after a phone shutdown, the socket is back and
             // only the picture is missing (Android Auto not projecting yet). Show the
             // 2/3 screen and its guidance, as the reload would have.
@@ -1268,7 +1279,7 @@ function postWorkerMessages(json) {
             try { sessionStorage.removeItem(WORKER_CRASH_KEY); } catch (err) { /* ignore */ }
 
             // Update to step 3/3 - Stream ready
-            updateConnectionProgress(3, '3/3 - Stream ready!');
+            updateConnectionProgress(3, tr('status.streamReady'));
 
             // Hide the waiting message after a short delay to show completion
             setTimeout(() => {

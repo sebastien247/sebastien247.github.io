@@ -27,9 +27,12 @@
     <link href="https://fonts.googleapis.com/css2?family=Montserrat:ital,wght@0,100;0,200;0,300;0,400;0,500;0,600;0,700;0,800;0,900;1,100;1,200;1,300;1,400;1,500;1,600;1,700;1,800;1,900&display=swap" rel="stylesheet">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"/>
     <!-- <img src="mute.svg" style="position:fixed;top:calc(50% - 150px);left:calc(50% - 150px);display: none;" id="muteicon"/> -->
-    <link rel="icon" href="favicon.ico?v=28"/>
-    <link rel="stylesheet" href="styles.css?v=28">
-    <link rel="stylesheet" href="feedback.css?v=28">
+    <link rel="icon" href="favicon.ico?v=29"/>
+    <!-- #669: the language of the page. lang/en.js is the fallback, i18n.js adds the car's language. -->
+    <script src="lang/en.js?v=29"></script>
+    <script src="i18n.js?v=29"></script>
+    <link rel="stylesheet" href="styles.css?v=29">
+    <link rel="stylesheet" href="feedback.css?v=29">
     <!-- Firebase SDK (compat version for simpler integration) -->
     <script src="https://www.gstatic.com/firebasejs/12.6.0/firebase-app-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/12.6.0/firebase-firestore-compat.js"></script>
@@ -41,19 +44,19 @@
 
     <!-- New waiting message that will be shown after socket port is retrieved -->
     <div id="waiting-message" class="waiting-message" style="display: none;">
-        <p id="connection-status-text">Connecting...</p>
+        <p id="connection-status-text" data-i18n="status.connecting">Connecting...</p>
         <div class="progress-steps">
             <div class="step" id="step-1">
                 <span class="step-number">1</span>
-                <span class="step-label">Server</span>
+                <span class="step-label" data-i18n="step.server">Server</span>
             </div>
             <div class="step" id="step-2">
                 <span class="step-number">2</span>
-                <span class="step-label">Socket</span>
+                <span class="step-label" data-i18n="step.socket">Socket</span>
             </div>
             <div class="step" id="step-3">
                 <span class="step-number">3</span>
-                <span class="step-label">Stream</span>
+                <span class="step-label" data-i18n="step.stream">Stream</span>
             </div>
         </div>
         <div class="loading-indicator"></div>
@@ -64,41 +67,41 @@
              Sized to fit the Tesla browser viewport (1180x919) without scrolling:
              bench/browser/test-aa174-guidance.js asserts it. -->
         <div id="headunit-server-message" class="headunit-server-message" style="display: none;">
-            <p class="hus-title">📱 One switch to turn on, on your phone</p>
-            <p class="hus-intro">On recent Android Auto versions the connection only works through Android Auto's built-in <strong>head unit server</strong> (since 17.4 on every phone, and since 16.4 on Android 10 and older). Turn it on once, then this screen connects by itself.</p>
+            <p class="hus-title">📱 <span data-i18n="hus.title">One last setting on your phone</span></p>
+            <p class="hus-intro" data-i18n="hus.intro">On recent Android Auto versions the connection only works through Android Auto's built-in <strong>head unit server</strong> (since 17.4 on every phone, and since 16.4 on Android 10 and older). Turn it on once, then this screen connects by itself.</p>
             <ol class="hus-steps">
-                <li>On your phone, open <strong>Settings</strong>, type <strong>Android Auto</strong> in the search box and open the Android Auto settings.</li>
-                <li>Scroll to the very bottom, to the line <strong>Version</strong> (or <strong>Version and permission info</strong>).</li>
-                <li>Tap <strong>Version 10 times</strong> in a row, until a message says developer settings are on. <em>The first tap only unfolds the line: keep tapping.</em></li>
-                <li>Top right, tap <strong>⋮</strong> (three dots), then <strong>Start head unit server</strong>.</li>
-                <li>Back in <strong>TaaDa</strong>, tap <strong>Start</strong>. When Android Auto shows its welcome screen on the phone, tap <strong>Continue</strong> (bottom right), never Exit.</li>
+                <li data-i18n="hus.step1">Open your phone's <b>Settings</b>, type <b>Android Auto</b> in the search box, and open the result.</li>
+                <li data-i18n="hus.step2">Find the line on the screen that shows <b>Version</b> at the very bottom, going through the <b>⚙️ gear at the top right</b> or the <b>Additional settings</b> line if needed. It depends on your phone.</li>
+                <li data-i18n="hus.step3">Tap <b>Version</b> 10 times in a row, until a message says developer mode is on.<br/>⚠️ The first tap only unfolds the line to show the version number. That is normal, keep tapping.</li>
+                <li data-i18n="hus.step4">Finally, top right, tap the <b>⋮</b> (three dots), then <b>Start head unit server</b>.</li>
+                <li data-i18n="hus.step5">Back in <strong>TaaDa</strong>, tap <strong>Start</strong>. When Android Auto shows its welcome screen on the phone, tap <strong>Continue</strong> (bottom right), never Exit.</li>
             </ol>
-            <p class="hus-outro">After a phone restart, only step 4 is needed again.</p>
+            <p class="hus-outro" data-i18n="hus.outro">After a phone restart, only step 4 is needed again.</p>
             <div class="hus-support">
-                <a class="hus-qr-link" href="https://youtu.be/aroGyBROH1M" target="_blank" rel="noopener noreferrer" aria-label="Open the video guide on YouTube"><svg class="hus-qr" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 37 37" shape-rendering="crispEdges" role="img" aria-label="QR code to the video guide"><path fill="#ffffff" d="M0 0h37v37H0z"/><path stroke="#000000" d="M4 4.5h7m1 0h1m3 0h4m2 0h2m2 0h7M4 5.5h1m5 0h1m1 0h2m3 0h1m2 0h2m4 0h1m5 0h1M4 6.5h1m1 0h3m1 0h1m3 0h1m5 0h1m2 0h1m2 0h1m1 0h3m1 0h1M4 7.5h1m1 0h3m1 0h1m1 0h5m1 0h2m1 0h4m1 0h1m1 0h3m1 0h1M4 8.5h1m1 0h3m1 0h1m2 0h1m4 0h1m1 0h4m2 0h1m1 0h3m1 0h1M4 9.5h1m5 0h1m2 0h1m3 0h1m1 0h3m1 0h2m1 0h1m5 0h1M4 10.5h7m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h7M12 11.5h1m1 0h3m2 0h3m1 0h1M4 12.5h1m1 0h2m1 0h3m2 0h2m1 0h1m1 0h1m3 0h1m2 0h1m2 0h1m1 0h2M4 13.5h1m2 0h3m1 0h5m1 0h3m1 0h2m1 0h1m1 0h3m3 0h1M4 14.5h3m1 0h3m1 0h3m2 0h1m2 0h1m4 0h1m1 0h1m2 0h2M11 15.5h2m3 0h1m3 0h2m2 0h4m4 0h1M4 16.5h1m1 0h1m2 0h2m2 0h2m1 0h1m1 0h2m2 0h2m1 0h1m1 0h1m1 0h2M4 17.5h1m1 0h1m1 0h2m2 0h3m3 0h1m1 0h1m2 0h1m2 0h1m3 0h3M8 18.5h6m1 0h1m1 0h1m1 0h2m2 0h1m1 0h1m1 0h1m2 0h3M4 19.5h4m1 0h1m1 0h4m1 0h1m1 0h1m1 0h1m2 0h1m1 0h4m2 0h1M4 20.5h1m1 0h1m1 0h3m1 0h1m1 0h1m1 0h1m1 0h3m4 0h1m2 0h2m1 0h1M7 21.5h1m3 0h1m1 0h2m3 0h1m1 0h1m3 0h1m2 0h1m1 0h3M4 22.5h1m1 0h2m2 0h1m1 0h2m1 0h1m1 0h4m1 0h1m1 0h2m1 0h1m2 0h1M6 23.5h1m1 0h1m3 0h1m2 0h1m1 0h2m2 0h2m1 0h1m1 0h1m1 0h1m1 0h1M5 24.5h1m4 0h2m2 0h5m1 0h1m2 0h8M12 25.5h1m1 0h1m1 0h1m2 0h4m1 0h1m3 0h5M4 26.5h7m1 0h1m1 0h2m2 0h2m1 0h4m1 0h1m1 0h2m1 0h1M4 27.5h1m5 0h1m1 0h3m2 0h3m4 0h1m3 0h2M4 28.5h1m1 0h3m1 0h1m3 0h3m3 0h1m1 0h1m1 0h5m1 0h1M4 29.5h1m1 0h3m1 0h1m1 0h5m6 0h1m1 0h1m1 0h3m1 0h1M4 30.5h1m1 0h3m1 0h1m1 0h2m4 0h1m2 0h2m1 0h1m2 0h1m2 0h1m1 0h1M4 31.5h1m5 0h1m4 0h3m1 0h1m1 0h2m1 0h1m2 0h3m1 0h1M4 32.5h7m1 0h1m1 0h3m1 0h1m2 0h2m1 0h2m1 0h3m1 0h1"/></svg></a>
-                <span class="hus-support-text">🎬 <strong>Scan this code</strong> with your phone, or tap <a class="hus-video-url" href="https://youtu.be/aroGyBROH1M" target="_blank" rel="noopener noreferrer">youtu.be/aroGyBROH1M</a><br/>Still stuck? <strong>seb.duboc.dev@gmail.com</strong></span>
+                <a class="hus-qr-link" href="https://youtu.be/aroGyBROH1M" target="_blank" rel="noopener noreferrer" aria-label="Open the video guide on YouTube" data-i18n-aria="hus.video"><svg class="hus-qr" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 37 37" shape-rendering="crispEdges" role="img" aria-label="QR code to the video guide"><path fill="#ffffff" d="M0 0h37v37H0z"/><path stroke="#000000" d="M4 4.5h7m1 0h1m3 0h4m2 0h2m2 0h7M4 5.5h1m5 0h1m1 0h2m3 0h1m2 0h2m4 0h1m5 0h1M4 6.5h1m1 0h3m1 0h1m3 0h1m5 0h1m2 0h1m2 0h1m1 0h3m1 0h1M4 7.5h1m1 0h3m1 0h1m1 0h5m1 0h2m1 0h4m1 0h1m1 0h3m1 0h1M4 8.5h1m1 0h3m1 0h1m2 0h1m4 0h1m1 0h4m2 0h1m1 0h3m1 0h1M4 9.5h1m5 0h1m2 0h1m3 0h1m1 0h3m1 0h2m1 0h1m5 0h1M4 10.5h7m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h7M12 11.5h1m1 0h3m2 0h3m1 0h1M4 12.5h1m1 0h2m1 0h3m2 0h2m1 0h1m1 0h1m3 0h1m2 0h1m2 0h1m1 0h2M4 13.5h1m2 0h3m1 0h5m1 0h3m1 0h2m1 0h1m1 0h3m3 0h1M4 14.5h3m1 0h3m1 0h3m2 0h1m2 0h1m4 0h1m1 0h1m2 0h2M11 15.5h2m3 0h1m3 0h2m2 0h4m4 0h1M4 16.5h1m1 0h1m2 0h2m2 0h2m1 0h1m1 0h2m2 0h2m1 0h1m1 0h1m1 0h2M4 17.5h1m1 0h1m1 0h2m2 0h3m3 0h1m1 0h1m2 0h1m2 0h1m3 0h3M8 18.5h6m1 0h1m1 0h1m1 0h2m2 0h1m1 0h1m1 0h1m2 0h3M4 19.5h4m1 0h1m1 0h4m1 0h1m1 0h1m1 0h1m2 0h1m1 0h4m2 0h1M4 20.5h1m1 0h1m1 0h3m1 0h1m1 0h1m1 0h1m1 0h3m4 0h1m2 0h2m1 0h1M7 21.5h1m3 0h1m1 0h2m3 0h1m1 0h1m3 0h1m2 0h1m1 0h3M4 22.5h1m1 0h2m2 0h1m1 0h2m1 0h1m1 0h4m1 0h1m1 0h2m1 0h1m2 0h1M6 23.5h1m1 0h1m3 0h1m2 0h1m1 0h2m2 0h2m1 0h1m1 0h1m1 0h1m1 0h1M5 24.5h1m4 0h2m2 0h5m1 0h1m2 0h8M12 25.5h1m1 0h1m1 0h1m2 0h4m1 0h1m3 0h5M4 26.5h7m1 0h1m1 0h2m2 0h2m1 0h4m1 0h1m1 0h2m1 0h1M4 27.5h1m5 0h1m1 0h3m2 0h3m4 0h1m3 0h2M4 28.5h1m1 0h3m1 0h1m3 0h3m3 0h1m1 0h1m1 0h5m1 0h1M4 29.5h1m1 0h3m1 0h1m1 0h5m6 0h1m1 0h1m1 0h3m1 0h1M4 30.5h1m1 0h3m1 0h1m1 0h2m4 0h1m2 0h2m1 0h1m2 0h1m2 0h1m1 0h1M4 31.5h1m5 0h1m4 0h3m1 0h1m1 0h2m1 0h1m2 0h3m1 0h1M4 32.5h7m1 0h1m1 0h3m1 0h1m2 0h2m1 0h2m1 0h3m1 0h1"/></svg></a>
+                <span class="hus-support-text">🎬 <span data-i18n="hus.video">Watch the 2-minute video guide</span>. <span data-i18n="hus.scan"><strong>Scan this code</strong> with your phone, or tap</span> <a class="hus-video-url" href="https://youtu.be/aroGyBROH1M" target="_blank" rel="noopener noreferrer">youtu.be/aroGyBROH1M</a><br/><span data-i18n="hus.help">Need help? Contact us</span> <strong>seb.duboc.dev@gmail.com</strong></span>
             </div>
         </div>
 
         <div id="troubleshoot-message" class="troubleshoot-message" style="display: none;">
-            <p class="troubleshoot-title">Waiting for Android Auto stream is taking longer than expected.</p>
-            <p>If this step takes too long, please try the following:</p>
+            <p class="troubleshoot-title" data-i18n="ts.title">Waiting for Android Auto stream is taking longer than expected.</p>
+            <p data-i18n="ts.intro">If this step takes too long, please try the following:</p>
             <ol class="troubleshoot-steps">
-                <li><strong>Disable battery optimization for Android Auto</strong> (Settings &rarr; Apps &rarr; Android Auto &rarr; Battery &rarr; <strong>Unrestricted</strong>), then Stop &amp; Start TaaDa</li>
-                <li>Follow the troubleshooting steps in the TaaDa app to <strong>clear the Android Auto cache</strong></li>
-                <li><strong>Restart your phone</strong> if the issue persists</li>
+                <li data-i18n="ts.step1"><strong>Disable battery optimization for Android Auto</strong> (Settings &rarr; Apps &rarr; Android Auto &rarr; Battery &rarr; <strong>Unrestricted</strong>), then Stop &amp; Start TaaDa</li>
+                <li data-i18n="ts.step2">Follow the troubleshooting steps in the TaaDa app to <strong>clear the Android Auto cache</strong></li>
+                <li data-i18n="ts.step3"><strong>Restart your phone</strong> if the issue persists</li>
             </ol>
             <div class="troubleshoot-divider"></div>
-            <p class="troubleshoot-reset-title">Still stuck? Try resetting the Android Auto vehicle profile:</p>
-            <button id="btn-reset-aa-profile" class="troubleshoot-reset-btn">
+            <p class="troubleshoot-reset-title" data-i18n="ts.resetTitle">Still stuck? Try resetting the Android Auto vehicle profile:</p>
+            <button id="btn-reset-aa-profile" class="troubleshoot-reset-btn" data-i18n="ts.resetButton">
                 🔄 Reset AA Vehicle Profile
             </button>
             <div id="reset-aa-confirm" class="reset-aa-confirm" style="display: none;">
-                <p class="reset-aa-confirm-text">✅ Profile reset in progress, service is restarting...</p>
-                <p class="reset-aa-confirm-hint">👆 Please tap <strong>Continue</strong> on your phone when prompted by Android Auto. Then refresh the page.</p>
+                <p class="reset-aa-confirm-text" data-i18n="ts.resetConfirm">✅ Profile reset in progress, service is restarting...</p>
+                <p class="reset-aa-confirm-hint" data-i18n="ts.resetHint">👆 Please tap <strong>Continue</strong> on your phone when prompted by Android Auto. Then refresh the page.</p>
             </div>
             <div class="troubleshoot-divider"></div>
-            <p style="text-align: center; margin-top: 10px; font-size: 0.95em;">Still not working? Contact me at <strong>seb.duboc.dev@gmail.com</strong></p>
+            <p style="text-align: center; margin-top: 10px; font-size: 0.95em;" data-i18n="ts.contact" data-i18n-email="seb.duboc.dev@gmail.com">Still not working? Contact me at <strong>seb.duboc.dev@gmail.com</strong></p>
         </div>
     </div>
 
@@ -113,9 +116,9 @@
                 <path d="M40 74 q20 16 40 0" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round"/>
             </svg>
             <p id="error-message"></p>
-            <p id="error-subtitle" class="error-subtitle">Check that the phone is nearby and TaaDa is running on it.</p>
+            <p id="error-subtitle" class="error-subtitle" data-i18n="overlay.subtitle">Check that the phone is nearby and TaaDa is running on it.</p>
             <div class="error-dots" aria-hidden="true"><span></span><span></span><span></span></div>
-            <button id="error-reload" class="error-reload" style="display: none;">Reload</button>
+            <button id="error-reload" class="error-reload" style="display: none;" data-i18n="overlay.reload">Reload</button>
             <p id="error-code" class="error-code" style="display: none;"></p>
         </div>
     </div>
@@ -124,7 +127,7 @@
          corner, never over the middle of the map, no dimming, never takes a touch. -->
     <div id="stall-badge" class="stall-badge" style="display: none;" role="status">
         <span class="stall-badge-dot"></span>
-        <span class="stall-badge-text">Reconnecting&hellip;</span>
+        <span class="stall-badge-text" data-i18n="stall.reconnecting">Reconnecting&hellip;</span>
     </div>
 
     <div class="tesla-container" id="info">
@@ -137,8 +140,8 @@
             <div class="connection-status">
                 <div class="status-icon"></div>
                 <div class="status-message">
-                    <p>Please connect to your phone's hotspot and make sure TaaDa is running on the phone...</p>
-                    <p class="note">Please make sure you have updated your TaaDa app to the latest version</p>
+                    <p data-i18n="home.connect">Please connect to your phone's hotspot and make sure TaaDa is running on the phone...</p>
+                    <p class="note" data-i18n="home.update">Please make sure you have updated your TaaDa app to the latest version</p>
                 </div>
             </div>
             
@@ -152,7 +155,7 @@
             </div>
             
             <div class="download-section">
-                <h3>Don't have the app yet?</h3>
+                <h3 data-i18n="home.download">Don't have the app yet?</h3>
                 <div class="download-options">
                     <div class="qr-code">
                         <a href="https://play.google.com/store/apps/details?id=fr.sd.taada" target="_blank" class="qr-code-button">
@@ -167,7 +170,7 @@
                 </div>
             </div>
 
-            <p style="font-size: 0.8em; color: #ccc; text-align: center; margin-top: 20px;">If you encounter any problems, please contact me at <a id="contact-link" href="#" style="color: #ccc; cursor: pointer;">[click to reveal email]</a></p>
+            <p style="font-size: 0.8em; color: #ccc; text-align: center; margin-top: 20px;"><span data-i18n="home.contact">If you encounter any problems, please contact me at</span> <a id="contact-link" href="#" style="color: #ccc; cursor: pointer;" data-i18n="home.reveal">[click to reveal email]</a></p>
         </div>
         
         <div class="tesla-footer">
@@ -179,14 +182,15 @@
 </body>
 <!-- <script src="pcm-player.min.js"></script> -->
 <!-- Debug log helpers must load before main.js (used by the ?debug panel buffer). -->
-<script src="debug-log-utils.js?v=28"></script>
-<script src="main.js?v=28"></script>
+<script>if (window.TaadaI18n) TaadaI18n.apply();</script>
+<script src="debug-log-utils.js?v=29"></script>
+<script src="main.js?v=29"></script>
 
 <!-- Feedback System Modules -->
-<script src="firebase-config.js?v=28"></script>
-<script src="feedback-service.js?v=28"></script>
-<script src="feedback-dialog.js?v=28"></script>
-<script src="feedback-snackbar.js?v=28"></script>
+<script src="firebase-config.js?v=29"></script>
+<script src="feedback-service.js?v=29"></script>
+<script src="feedback-dialog.js?v=29"></script>
+<script src="feedback-snackbar.js?v=29"></script>
 <script>
     // Initialize Firebase when page loads
     document.addEventListener('DOMContentLoaded', function() {
