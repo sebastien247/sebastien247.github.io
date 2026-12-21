@@ -22,7 +22,9 @@ const demuxDecodeWorker = new Worker("./async_decoder.js" + ASSET_VERSION),
     errorOverlay = document.getElementById('error-overlay'),
     errorMessage = document.getElementById('error-message'),
     errorReloadButton = document.getElementById('error-reload'),
-    supportedWebCodec = true, //ToDo consider if older browser should be supported or not, ones without WebCodec, since Tesla does support this might not be needed.
+    // F8: report the REAL capability — hardcoded true made the phone size the
+    // stream for a hardware decoder even when the worker falls back to Broadway.
+    supportedWebCodec = (typeof VideoDecoder !== 'undefined'),
     DEFAULT_HTTPS_PORT = 8081,
     MAX_PORT_RETRIES = 5,
     // First build that advertises aaHeadunitServerRequired on the FIRST discovery
@@ -49,6 +51,7 @@ let zoom = Math.max(1, window.innerHeight / 1080),
     port,
     drageventCounter=0,
     videoFrameReceived = false,
+    cachedCanvasRect = null, // R5a: canvas rect cache, invalidated on resize/updateCanvasSize
     timeoutId,
     isServerShuttingDown = false, // 🚨 Flag pour éviter les actions en double lors du shutdown
     step2TimeoutId = null,
@@ -76,7 +79,18 @@ const RECOVERY_CONFIRM_MS = 5000;
 const stallBadge = document.getElementById('stall-badge');
 const errorCodeElement = document.getElementById('error-code');
 const errorSubtitleElement = document.getElementById('error-subtitle');
-const DEFAULT_ERROR_SUBTITLE = 'Check that the phone is nearby and TaaDa is running on it.';
+/** Text of the page in the car's language (#669, i18n.js); the key itself if i18n.js is absent. */
+function tr(key, vars) {
+    return window.TaadaI18n ? window.TaadaI18n.t(key, vars) : key;
+}
+
+// Worker progress texts are English; shown through their key.
+const PROGRESS_KEYS = {
+    '2/3 - Socket connected, waiting for stream...': 'status.socketConnected',
+    '3/3 - First frame received!': 'status.firstFrame'
+};
+
+const DEFAULT_ERROR_SUBTITLE = tr('overlay.subtitle');
 let escalateTimer = null;
 let recoveryConfirmTimer = null;
 let escalationDue = false; // the 15 s ran out while a returned picture was still on probation
@@ -137,8 +151,8 @@ function escalateConnectionLost(cause) {
     hideStallBadge();
     overlayShownAt = Date.now();
     overlayCause = cause;
-    showErrorOverlay('Waiting for your phone', false, {
-        subtitle: 'TaaDa reconnects by itself, there is nothing to do.',
+    showErrorOverlay(tr('overlay.waitingPhone'), false, {
+        subtitle: tr('overlay.reconnectsAlone'),
         code: connectionLostCode() + (debug ? ' \u00b7 ' + lastLossReason : ''),
         waiting: true
     });
@@ -168,6 +182,95 @@ function clearConnectionLostUi() {
         overlayShownAt = 0;
     }
 }
+
+// #557: picture freezes. The worker detects them (async_decoder.js, checkFreeze); this
+// side adds what the driver had on screen and relays the record to the phone, which
+// turns it into a stream_freeze PostHog event. A freeze still running when the page goes
+// away (the driver reloads, or reloadWhenOnline does) is kept in localStorage and sent by
+// the next page, as ended by a reload: that is the case the measure exists for.
+const PENDING_FREEZE_KEY = 'taada_pending_freeze';
+const PENDING_FREEZE_MAX_AGE_MS = 10 * 60 * 1000;
+const FREEZE_SCREEN_RANK = { none: 0, badge: 1, waiting: 2 };
+let freezeScreen = 'none'; // the most visible state shown during the freeze in progress
+let autoReloading = false; // reloadWhenOnline is reloading the page (not the driver)
+
+/** The freeze the previous page left behind, ready to send, or null. Read once at load. */
+let reloadedFreeze = (() => {
+    try {
+        const raw = localStorage.getItem(PENDING_FREEZE_KEY);
+        localStorage.removeItem(PENDING_FREEZE_KEY);
+        const r = raw ? JSON.parse(raw) : null;
+        if (!r || !(Date.now() - r.at < PENDING_FREEZE_MAX_AGE_MS)) {
+            return null;
+        }
+        r.duration_ms = r.at - r.since;
+        delete r.since;
+        delete r.at;
+        return r;
+    } catch (e) {
+        return null;
+    }
+})();
+
+function currentFreezeScreen() {
+    if ((errorOverlay && errorOverlay.style.display === 'flex') || overlayShownAt !== 0) {
+        return 'waiting';
+    }
+    return stallBadge && stallBadge.style.display === 'flex' ? 'badge' : 'none';
+}
+
+function sendClientEvent(event) {
+    // Only to a phone that asked: an older phone would get an unknown action.
+    if (clientEventsEnabled) {
+        demuxDecodeWorker.postMessage({action: 'CLIENT_EVENT', event: event});
+    }
+}
+
+/** One freeze message from the worker: in progress (1 Hz) or ended. */
+function onPictureFreeze(f) {
+    const screen = currentFreezeScreen();
+    if (FREEZE_SCREEN_RANK[screen] > FREEZE_SCREEN_RANK[freezeScreen]) {
+        freezeScreen = screen;
+    }
+    const record = {
+        kind: 'freeze', duration_ms: f.durationMs, cause: f.cause, decoder: f.decoder, b1: f.b1,
+        screen: freezeScreen, frames_rx: f.rx, frames_decoded: f.dec, frames_unpainted: f.unpainted,
+        page_uptime_ms: Math.round(performance.now())
+    };
+    try {
+        if (f.active) {
+            record.since = f.since;
+            record.at = Date.now();
+            localStorage.setItem(PENDING_FREEZE_KEY, JSON.stringify(record));
+            return;
+        }
+        localStorage.removeItem(PENDING_FREEZE_KEY);
+    } catch (e) { /* storage full or blocked: the live report below still goes */ }
+    if (f.active) {
+        return;
+    }
+    freezeScreen = 'none';
+    record.ended_by = f.endedBy;
+    sendClientEvent(record);
+}
+
+// The page is going away with a freeze still on screen: stamp when it ended and why.
+window.addEventListener('pagehide', () => {
+    try {
+        const raw = localStorage.getItem(PENDING_FREEZE_KEY);
+        if (raw) {
+            const r = JSON.parse(raw);
+            // The worker refreshes the record every second. An older one means it stopped
+            // (phone shutdown screen, dead worker): the freeze ended there, not at this exit.
+            if (Date.now() - r.at < 2500) {
+                r.at = Date.now();
+                r.page_uptime_ms = Math.round(performance.now());
+            }
+            r.ended_by = autoReloading ? 'auto_reload' : 'reload';
+            localStorage.setItem(PENDING_FREEZE_KEY, JSON.stringify(r));
+        }
+    } catch (e) { /* nothing to keep */ }
+});
 
 canvasElement.style.display = "none";
 
@@ -225,7 +328,7 @@ if (errorReloadButton) {
         errorReloadButton.addEventListener(type, (e) => e.stopPropagation(), { passive: true });
     });
     errorReloadButton.addEventListener('click', () => {
-        showErrorOverlay("Reloading...");
+        showErrorOverlay(tr('overlay.reloading'));
         reloadWhenOnline('manual reload');
     });
 }
@@ -274,8 +377,7 @@ demuxDecodeWorker.addEventListener('error', (e) => {
     } else {
         // The overlay cannot scroll: keep the text short enough for the Reload button
         // to stay on a 773x601 window.
-        showErrorOverlay('Video engine failed to load repeatedly (' + String(detail).slice(0, 120)
-            + '). Check the phone connection, then tap Reload.', true);
+        showErrorOverlay(tr('overlay.engineFailed', { detail: String(detail).slice(0, 120) }), true);
     }
 });
 
@@ -346,7 +448,7 @@ function waitForConnection(message, cancellable, reason) {
 
                 if (isReachable && !done) {
                     // Connexion rétablie !
-                    showErrorOverlay("Connection restored. Reloading...");
+                    showErrorOverlay(tr('overlay.restored'));
                     finish(true);
                 }
             }
@@ -389,6 +491,7 @@ async function reloadWhenOnline(reason = 'Unknown', reconnectLocally = false) {
 
         if (isReachable) {
             console.log('Internet available, reloading page');
+            autoReloading = true;
             location.reload();
             return;
         }
@@ -414,13 +517,14 @@ async function reloadWhenOnline(reason = 'Unknown', reconnectLocally = false) {
     }
 
     const online = await waitForConnection(
-        reconnectLocally ? "Phone disconnected. Reconnecting..." : "No internet connection. The page reloads as soon as it is back.",
+        reconnectLocally ? tr('overlay.phoneDisconnected') : tr('overlay.noInternet'),
         reconnectLocally, reason);
     if (!online) return;
 
     // Une fois la connexion rétablie, attendre 1 seconde puis recharger
     setTimeout(() => {
         console.log('Connection restored, reloading page');
+        autoReloading = true;
         location.reload();
     }, 1000);
 }
@@ -531,8 +635,14 @@ function updateConnectionProgress(step, message) {
  * @returns {{x: number, y: number}} The converted coordinates relative to the canvas
  */
 function convertToCanvasCoordinates(screenX, screenY) {
-    // Get the canvas's bounding rectangle, which includes any CSS transformations
-    const canvasRect = canvasElement.getBoundingClientRect();
+    // R5a (audit 2026-07-07): getBoundingClientRect ran PER TOUCH (up to 2N per
+    // touchstart, N per native touchmove at 60-120 Hz) — a forced layout each
+    // time any DOM mutation (warning banner, debug panel) left layout dirty.
+    // The canvas only moves on resize/updateCanvasSize, so read once and cache.
+    if (!cachedCanvasRect) {
+        cachedCanvasRect = canvasElement.getBoundingClientRect();
+    }
+    const canvasRect = cachedCanvasRect;
     
     // Calculate the position relative to the canvas's top-left corner
     const canvasRelativeX = screenX - canvasRect.left;
@@ -681,7 +791,7 @@ async function checkPhone() {
     console.log('Starting server discovery...');
 
     // Step 1/3: Server Discovery
-    updateConnectionProgress(1, '1/3 - Discovering server...');
+    updateConnectionProgress(1, tr('status.discovering'));
 
     controller = new AbortController();
 
@@ -708,7 +818,7 @@ async function checkPhone() {
                 console.log(`Server found on port ${result.port}, processing response...`);
 
                 // Update progress: Server found, moving to next step
-                updateConnectionProgress(1, '1/3 - Server found!');
+                updateConnectionProgress(1, tr('status.serverFound'));
 
                 postWorkerMessages(json);
                 return; // Succès, arrêter la recherche
@@ -730,7 +840,7 @@ async function checkPhone() {
         /*if (warningElement) {
             warningElement.style.display = "block";
             logElement.style.display = "none";
-            warningElement.innerText = "Unable to connect to server. Please check that TaaDa is running.";
+            warningElement.innerText = tr('warn.cannotConnect');
         }*/
         
         // Réessayer après un délai
@@ -758,9 +868,6 @@ function findGetParameter(parameterName) {
 }
 
 /**
- * Ajuste la taille d'affichage du canvas pour maximiser l'utilisation de l'écran
- */
-/**
  * True when the phone drew the content at the window's physical size: an APK that scales by
  * the dpr this page sends, or ?hidpi=1. Only happens when the stream is at least that big
  * (1080p on a Tesla 2026.26 window). At 720p the phone draws 924x720 for a 1183x920 window:
@@ -786,6 +893,7 @@ function displayZoom(imageWidth, imageHeight) {
 }
 
 function updateCanvasSize() {
+    cachedCanvasRect = null; // canvas geometry is about to change (R5a cache)
     const imageWidth = width - (widthMargin || 0);
     const imageHeight = height - (heightMargin || 0);
     const zoom = displayZoom(imageWidth, imageHeight);
@@ -852,7 +960,7 @@ function postWorkerMessages(json) {
     // messages no longer queue behind bulk H.264 video (head-of-line blocking).
     // Absent/null on older phones → controlChannelPort stays falsy and the worker
     // keeps everything on the single video socket (byte-identical legacy path).
-    const controlChannelPort = json.controlChannelPort || null;
+    const advertisedControlChannelPort = json.controlChannelPort || null;
     if (json.resolution === 2) {
         width = 1920;
         height = 1080;
@@ -887,21 +995,37 @@ function postWorkerMessages(json) {
         appVersion = parseInt(json.buildversion);
         if (latestVersion > parseInt(json.buildversion)) {
             if (parseInt(localStorage.getItem("showupdate")) !== latestVersion) {
-                alert("There is a new version in playstore, please update your app.");
+                alert(tr('alert.newVersion'));
                 localStorage.setItem("showupdate", latestVersion);
             }
         }
     }
 
-    // Build 65+ re-sends the H.264 codec config on reconnect; older APKs leave the decoder black after a Wi-Fi drop.
+    // Build 73+ is the floor the DEPLOYED Pages bundle already enforces — this line
+    // was edited directly in the io repo and is repatriated here (F14, audit
+    // 2026-07-07) so a redeploy from this repo no longer regresses the gate to 65.
     if (appVersion < 73) {
-        alert("You need to run TaaDa 2.6.4 (build 73) or newer to use this page. Your current build is " + appVersion + ", please update.\n\nIf the problem persists, contact me at seb.duboc.dev @ gmail.com");
+        alert(tr('alert.tooOld', { build: appVersion }));
         //return;
     }
 
     const forceBroadway = findGetParameter("broadway") === "1";
     // ?webcodec=1: force WebCodecs and disable the Broadway demotion (diagnostic).
     const forceWebCodec = findGetParameter("webcodec") === "1";
+
+    // HOTFIX 2026-07-12: builds 66-70 ship the B1 server WITHOUT the dead-man
+    // re-arm (Fix A, vc71+), so once the 03/07 root deploy activated B1 their
+    // video-focus stopped tracking browser liveness and AA closes the session
+    // ("AA needs you" window). Gate B1 on the advertised buildversion so those
+    // APKs fall back to the proven single-socket path; vc71+ keep B1 (the
+    // dominant window mode measured on 12/07 happens with NO browser attached,
+    // so disabling B1 fleet-wide would not help and would re-create PONG
+    // head-of-line stalls). ?b1=1 forces B1 on, ?b1=0 forces it off (A/B
+    // diagnostics). Keep the constant in sync with async_decoder.js.
+    const B1_MIN_BUILDVERSION = 71;
+    const b1Param = findGetParameter("b1");
+    const b1Enabled = b1Param === "1" || (b1Param !== "0" && appVersion >= B1_MIN_BUILDVERSION);
+    const controlChannelPort = b1Enabled ? advertisedControlChannelPort : null;
 
 
     canvasElement.width = width;
@@ -915,9 +1039,14 @@ function postWorkerMessages(json) {
     
     // Initialiser le worker avec le canvas offscreen
     demuxDecodeWorker.postMessage(
-        {canvas: offscreen, port: port, controlChannelPort: controlChannelPort, action: 'INIT', clientEvents: clientEventsEnabled, appVersion: appVersion, broadway: forceBroadway, forceWebCodec: forceWebCodec, width: width, height: height},
+        {canvas: offscreen, port: port, controlChannelPort: controlChannelPort, b1Param: b1Param, action: 'INIT', clientEvents: clientEventsEnabled, appVersion: appVersion, broadway: forceBroadway, forceWebCodec: forceWebCodec, width: width, height: height, debug: debug || debugPanelEnabled},
         [offscreen]
     );
+    // #557: the freeze the previous page was showing when it went away.
+    if (reloadedFreeze) {
+        sendClientEvent(reloadedFreeze);
+        reloadedFreeze = null;
+    }
 
     if (!usebt) //If useBT is disabled start 2 websockets for PCM audio and create audio context
     {
@@ -934,14 +1063,14 @@ function postWorkerMessages(json) {
         console.log("Showing waiting message");
         waitingMessageElement.style.display = "flex";
         // Step 2/3: Socket connection will be handled by worker
-        updateConnectionProgress(2, '2/3 - Connecting to stream...');
+        updateConnectionProgress(2, tr('status.connectingStream'));
     } else {
         console.error("waitingMessageElement is null, trying to get it again");
         waitingMessageElement = document.getElementById('waiting-message');
         if (waitingMessageElement) {
             console.log("Got waitingMessageElement, showing it");
             waitingMessageElement.style.display = "flex";
-            updateConnectionProgress(2, '2/3 - Connecting to stream...');
+            updateConnectionProgress(2, tr('status.connectingStream'));
         } else {
             console.error("waitingMessageElement still not found");
         }
@@ -968,7 +1097,7 @@ function postWorkerMessages(json) {
             }
 
             // 🚨 Afficher l'overlay d'erreur permanent
-            showErrorOverlay("Server disconnected. Checking connection...");
+            showErrorOverlay(tr('overlay.serverDisconnected'));
 
             setTimeout(() => {
                 reloadWhenOnline('Server shutdown', true);
@@ -1043,6 +1172,11 @@ function postWorkerMessages(json) {
             return;
         }
 
+        if (e.data.hasOwnProperty('freeze')) {
+            onPictureFreeze(e.data.freeze);
+            return;
+        }
+
         // #426: the phone's support ID, sent on each video connection.
         if (e.data.hasOwnProperty('sessionInfo')) {
             supportId = e.data.sessionInfo.supportId || '';
@@ -1105,7 +1239,8 @@ function postWorkerMessages(json) {
         // Handle connection progress updates from worker
         if (e.data.hasOwnProperty('connectionProgress')) {
             const progress = e.data.connectionProgress;
-            updateConnectionProgress(progress.step, progress.message);
+            updateConnectionProgress(progress.step,
+                PROGRESS_KEYS[progress.message] ? tr(PROGRESS_KEYS[progress.message]) : progress.message);
             // #354: reconnected locally after a phone shutdown, the socket is back and
             // only the picture is missing (Android Auto not projecting yet). Show the
             // 2/3 screen and its guidance, as the reload would have.
@@ -1144,7 +1279,7 @@ function postWorkerMessages(json) {
             try { sessionStorage.removeItem(WORKER_CRASH_KEY); } catch (err) { /* ignore */ }
 
             // Update to step 3/3 - Stream ready
-            updateConnectionProgress(3, '3/3 - Stream ready!');
+            updateConnectionProgress(3, tr('status.streamReady'));
 
             // Hide the waiting message after a short delay to show completion
             setTimeout(() => {
@@ -1191,7 +1326,10 @@ function getLocation() {
 
 function getPosition(pos) {
     clearTimeout(timeoutId);
-    socket.send(JSON.stringify({
+    // F9a: `socket` is never assigned in main.js — the old direct send was a
+    // guaranteed TypeError if the commented GPS poll ever came back. Route via
+    // the worker like the live handlepossition path.
+    demuxDecodeWorker.postMessage({
         action: "GPS",
         latitude: pos.coords.latitude,
         longitude: pos.coords.longitude,
@@ -1199,7 +1337,7 @@ function getPosition(pos) {
         accuracy: pos.coords.accuracy,
         heading: pos.coords.heading,
         speed: pos.coords.speed
-    }));
+    });
     timeoutId = setTimeout(getLocation, 250);
 }
 
@@ -1414,6 +1552,7 @@ bodyElement.addEventListener('touchmove', (event) => {
 
 // Ajouter un écouteur d'événement pour le redimensionnement de la fenêtre
 window.addEventListener('resize', () => {
+    cachedCanvasRect = null; // R5a cache: viewport changed even if canvas size math doesn't run
     if (width && height) {
         updateCanvasSize();
     }

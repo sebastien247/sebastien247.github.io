@@ -24,12 +24,12 @@ let pendingFrames = [],
     sps, decoder = null, socket, height, width, port, gl, heart = 0,
     glCanvas = null, // OffscreenCanvas ref, kept so the GL context can be re-fetched after a loss
     glContextLost = false, // True between webglcontextlost and webglcontextrestored — render is paused
-    glEscalated = false, // F3: fatalFreeze already posted for the current GL loss
     glContextLostAt = 0, // Wall-clock of the last context loss (for the restore-latency log + watchdog)
     // B1 control channel: when the phone advertises controlChannelPort (build 66+),
     // a SECOND WebSocket carries PING/PONG + binary touch so they don't queue behind
     // bulk H.264 video. Both stay falsy/null on older phones ⇒ single-socket legacy path.
     controlChannelPort = null, controlSocket = null,
+    b1Param = null, // ?b1 override ("1" on / "0" off) relayed by main.js INIT — see the B1 gate below
     frameCounterTimer = 0,
     broadwayDecoder = null,
     lastheart = 0, pongtimer, frameRate,
@@ -43,6 +43,8 @@ let pendingFrames = [],
     videoIdleLogged = false, // The "static screen" line was written for the current idle episode
     starveReprimedThisConn = false, // START + REQUEST_KEYFRAME already sent once on THIS connection (each is a phone-side analytics event)
     controlCycledAt = 0, // Wall-clock of the last zombie-control-socket cycle (F4)
+    debugMode = false, // Relayed by main at INIT (?debug / phone debug flag) — gates per-frame telemetry (R5b)
+    glEscalated = false, // F3: fatalFreeze already posted for the current GL loss
     controlReopenScheduled = false, // F10: a control-socket reopen timer is already pending
     lastHeartbeatAt = 0, // Wall-clock of the last heartbeat() tick — detects Worker suspension (WebView backgrounded during a call)
     pageHidden = false, // Mirror of document.visibilityState, relayed by main.js (action VISIBILITY)
@@ -91,7 +93,30 @@ const m = {
     // (the prime suspect for a Tesla resource-watchdog tab suspend/kill). Stays
     // ~0 in steady state; surfaced as `vf=` in the ?debug line.
     vfLive: 0,
+    // #557: never reset (unlike the 1 Hz window counters), so a freeze can be measured as
+    // the difference from the last paint. cumUnpainted = frames that left the render queue
+    // without reaching the canvas (GL context lost, draw threw).
+    cumDec: 0, cumUnpainted: 0,
 };
+
+// ── Picture freezes (#557) ───────────────────────────────────────────────────
+// What the driver sees: the canvas has not changed for FREEZE_MS while it should have.
+// Two ways to get there, told apart by `cause`:
+//   no_paint  frames keep arriving but none is painted (decoder wedged, GL lost, render
+//             loop stuck). The phone side looks healthy, which is why the field case of
+//             #557 left no trace: the soft-stall badge only fires when no byte arrives.
+//   no_data   the link is silent (soft stall badge) or down (reconnect cycle).
+// A static Android Auto screen sends no frame and keeps the link alive: never a freeze.
+// The worker reports each freeze to main.js, which adds what is on screen and relays
+// the record to the phone (CLIENT_EVENT kind "freeze"), or keeps it across a reload.
+const FREEZE_MS = 2000;
+let lastPaintAt = 0;      // last frame painted on the canvas, 0 before the first one
+let unpaintedSince = 0;   // first frame that arrived after lastPaintAt, 0 = none
+let freeze = null;        // the freeze in progress: {since, cause}
+const atLastPaint = { rx: 0, dec: 0, unpainted: 0 };
+// Dormant bench hook (the device runner and the computer bench drive it through
+// Playwright, nothing in the field calls it): drop every video frame before the decoder.
+let holdDecode = false;
 
 // Diagnostic flag (?webcodec=1): force WebCodecs and DISABLE the Broadway
 // demotion — on any decoder error, recreate the hardware decoder instead of
@@ -325,11 +350,6 @@ function updateFrameCounter() {
     m.tickDriftMax = 0; m.gapMax = 0; m.decMs = 0;
 }
 
-function getFrameStats() {
-    frameCounter++;
-    return frameRate;
-}
-
 // ========== WebGL and Canvas Functions ==========
 
 function getTexture(gl) {
@@ -426,6 +446,7 @@ function switchToBroadway(reason) {
     broadwayDecoder = new Decoder({rgb: true});
     broadwayDecoder.onPictureDecoded = function (buffer){
         m.decOut++;
+        m.cumDec++;
         pendingFrames.push(buffer)
         if(underflow) {
             renderFrame();
@@ -445,6 +466,7 @@ function createVideoDecoder() {
     decoder = new VideoDecoder({
         output: (frame) => {
             m.decOut++;
+            m.cumDec++;
             m.vfLive++;   // GPU-backed; must be closed in drawImageToCanvas/reset
             pendingFrames.push(frame);
             if (underflow) {
@@ -547,6 +569,15 @@ function installGlContextHandlers(canvas) {
     try { __glLoseExt = gl.getExtension('WEBGL_lose_context'); } catch (e) { /* unsupported */ }
     self.__debugLoseContext = () => { try { if (__glLoseExt) __glLoseExt.loseContext(); } catch (e) { /* ignore */ } };
     self.__debugRestoreContext = () => { try { if (__glLoseExt) __glLoseExt.restoreContext(); } catch (e) { /* ignore */ } };
+    // #557 bench hook: stop feeding the decoder (frames still arrive) to provoke a no_paint
+    // freeze; releasing it asks for a keyframe, as after any gap in the decoded stream.
+    self.__debugHoldDecode = (on) => {
+        holdDecode = on === true;
+        if (!holdDecode) {
+            awaitingKeyframe = true;
+            maybeRequestKeyframe();
+        }
+    };
 }
 
 function initCanvas(canvas, forceBroadway) {
@@ -605,15 +636,22 @@ async function renderFrame() {
     // rendered = frames actually PAINTED (fps gauge stays honest when render dies);
     // totalRendered = frames CONSUMED from the queue (backlog math — a dropped
     // frame is consumed, so it counts here either way).
-    if (painted) { m.rendered++; }
+    if (painted) { m.rendered++; notePaint(); } else { m.cumUnpainted++; }
     m.totalRendered++;
 
     if (pendingFrames.length < 5) {
         socket.sendObject({action: "ACK"});
     }
+    // Counted for every driver: frameRate feeds the fps of each PING, which the phone
+    // reports in its session stats. R5b below only gates the debug message.
+    frameCounter++;
     try {
-        self.postMessage({
-            fps: getFrameStats(),
+        // R5b (audit 2026-07-07): this per-frame postMessage crossed the
+        // worker->main boundary 30-60x/s for the whole drive, and main's only
+        // consumer is the ?debug log line. The 1 Hz metrics pipeline carries
+        // diagnostics for everyone else.
+        if (debugMode) self.postMessage({
+            fps: frameRate,
             decodeQueueSize: decoder !== null ? decoder.decodeQueueSize : 0,
             pendingFrames: pendingFrames.length
         });
@@ -728,6 +766,12 @@ function videoMagic(dat){
         m.lastArrivalAt = _now;
         m.rxFrames++;
         m.totalRxFrames++;
+        if (unpaintedSince === 0) {
+            unpaintedSince = _now;
+        }
+        if (holdDecode) {
+            return;
+        }
     }
     const _dt0 = Date.now();
     if (unittype === 1) {
@@ -888,6 +932,7 @@ function workerWasSuspended() {
 function resumeAfterSuspend(source) {
     const now = Date.now();
     const drift = now - lastHeartbeatAt;
+    pauseFreezeTracking(now);
     lastHeartbeatAt = now;
     if (socket && socket.readyState === WebSocket.OPEN) {
         // Strike gate: if the PREVIOUS re-prime produced no fresh PONG, this
@@ -1036,6 +1081,77 @@ function onSoftStall() {
     pongtimer = setTimeout(noPong, Math.max(0, NO_DATA_TIMEOUT - (now - stallStartedAt)));
 }
 
+/** #557: a frame reached the canvas. Ends a freeze in progress and restarts the count. */
+function notePaint() {
+    const now = Date.now();
+    if (freeze !== null) {
+        endFreeze(now, 'recovery');
+    }
+    lastPaintAt = now;
+    unpaintedSince = 0;
+    atLastPaint.rx = m.totalRxFrames;
+    atLastPaint.dec = m.cumDec;
+    atLastPaint.unpainted = m.cumUnpainted;
+}
+
+/** The freeze in progress as main.js relays it: counters are since the last paint. */
+function freezeSnapshot(now) {
+    return {
+        since: freeze.since,
+        durationMs: now - freeze.since,
+        cause: freeze.cause,
+        decoder: decoder !== null ? 'webcodecs' : (broadwayDecoder !== null ? 'broadway' : 'none'),
+        b1: !!controlChannelPort,
+        rx: m.totalRxFrames - atLastPaint.rx,
+        dec: m.cumDec - atLastPaint.dec,
+        unpainted: m.cumUnpainted - atLastPaint.unpainted,
+    };
+}
+
+/**
+ * Heartbeat (1 Hz): starts a freeze once the picture has been stuck for FREEZE_MS, and
+ * sends main.js a fresh copy of the one in progress each tick, so a reload keeps the
+ * latest numbers.
+ */
+function checkFreeze(now) {
+    if (lastPaintAt === 0 || pageHidden) {
+        return;
+    }
+    if (freeze === null) {
+        let since = 0;
+        let cause = '';
+        if (unpaintedSince !== 0) {
+            since = unpaintedSince;
+            cause = 'no_paint';
+        } else if (stallStartedAt !== 0 || isReconnecting) {
+            since = Math.max(lastPaintAt, stallStartedAt || silentSince || lastDataAt);
+            cause = 'no_data';
+        }
+        if (since === 0 || now - since < FREEZE_MS) {
+            return;
+        }
+        freeze = { since: since, cause: cause };
+        debugLog('picture freeze (' + cause + ') since ' + (now - since) + 'ms');
+    }
+    self.postMessage({ freeze: Object.assign({ active: true }, freezeSnapshot(now)) });
+}
+
+/** Reports the end of the freeze in progress: recovery (a paint) or suspend (page hidden). */
+function endFreeze(now, endedBy) {
+    const report = Object.assign({ active: false, endedBy: endedBy }, freezeSnapshot(now));
+    freeze = null;
+    debugLog('picture freeze ended (' + endedBy + ') after ' + report.durationMs + 'ms');
+    self.postMessage({ freeze: report });
+}
+
+/** The driver cannot see the page (call, other app): what follows is not a freeze. */
+function pauseFreezeTracking(now) {
+    if (freeze !== null) {
+        endFreeze(now, 'suspend');
+    }
+    unpaintedSince = 0;
+}
+
 /** Ends the current soft stall and reports it (badge cleared by the page). */
 function endSoftStall(outcome) {
     const since = stallStartedAt;
@@ -1170,6 +1286,7 @@ function heartbeat() {
         }
     }
     lastHeartbeatAt = Date.now();
+    checkFreeze(lastHeartbeatAt);
 
     // Silent WebGL context loss: some browsers drop the context without firing the
     // webglcontextlost event. Catch it here so the flag (and the log) reflect a
@@ -1415,22 +1532,6 @@ function handleVideoMessage(dat){
 }
 
 /**
- * Réinitialise les compteurs de reconnexion (appelé au démarrage initial)
- * Permet de réessayer après avoir atteint la limite de tentatives
- */
-function resetReconnectionState() {
-    isReconnecting = false;
-    reconnectionAttempt = 0;
-
-    if (reconnectionTimeout) {
-        clearTimeout(reconnectionTimeout);
-        reconnectionTimeout = null;
-    }
-
-    console.log('🔄 Reconnection state reset');
-}
-
-/**
  * Re-queries the phone's local HTTP discovery endpoint after a drop. The phone
  * re-randomises the WebSocket port on every service start, and a settings
  * change can alter the resolution while the page stays open, so both the port
@@ -1445,7 +1546,7 @@ async function rediscoverPort() {
         try {
             const controller = new AbortController();
             const timeout = setTimeout(() => controller.abort(), 3000);
-            const url = `https://taada.top:${discoveryPort}/getsocketport?w=${width}&h=${height}&webcodec=true&reconnect=true`;
+            const url = `https://taada.top:${discoveryPort}/getsocketport?w=${width}&h=${height}&webcodec=${typeof VideoDecoder !== 'undefined'}&reconnect=true`;
             const response = await fetch(url, {method: 'get', signal: controller.signal});
             clearTimeout(timeout);
             if (!response.ok) {
@@ -1644,6 +1745,12 @@ function forceReconnect(reason) {
 // (head-of-line blocking). EVERYTHING here is a no-op when controlChannelPort is
 // falsy: no second socket is opened and every send falls back to the video socket,
 // preserving the legacy single-socket behaviour byte-for-byte.
+
+// HOTFIX 2026-07-12: builds 66-70 carry the B1 server without the dead-man re-arm
+// (Fix A, vc71+), so B1 is gated on the advertised buildversion. Applied on the
+// in-worker rediscovery path; the INIT path is gated by main.js. ?b1=1 forces on,
+// ?b1=0 forces off. Keep in sync with main.js.
+const B1_MIN_BUILDVERSION = 71;
 
 /** True only when the dedicated control socket exists AND is OPEN. */
 function controlChannelOpen() {
@@ -2014,7 +2121,11 @@ function socketClose(event) {
             // B1: the phone re-randomises ALL its ports on a service restart, so the
             // control port can change too. Adopt the fresh one (still null on an old
             // phone). startControlSocket() in the video 'open' handler picks it up.
-            controlChannelPort = discovery.controlChannelPort || null;
+            // HOTFIX 2026-07-12: same B1 buildversion gate as main.js — without it the
+            // first in-worker rediscovery would silently re-adopt the control port.
+            const b1Enabled = b1Param === "1"
+                || (b1Param !== "0" && parseInt(discovery.buildversion) >= B1_MIN_BUILDVERSION);
+            controlChannelPort = b1Enabled ? (discovery.controlChannelPort || null) : null;
             // A restarted phone may be another build: follow what it advertises now.
             clientEventsEnabled = discovery.clientEvents === true;
             applyRediscoveredConfig(discovery);
@@ -2173,7 +2284,9 @@ self.addEventListener('message', async (message) => {
         port = message.data.port;
         controlChannelPort = message.data.controlChannelPort || null;
         clientEventsEnabled = message.data.clientEvents === true;
+        b1Param = message.data.b1Param || null;
         appVersion=parseInt(message.data.appVersion);
+        debugMode = message.data.debug === true;
 
 
         let useBroadway = message.data.broadway;
@@ -2327,6 +2440,8 @@ self.addEventListener('message', async (message) => {
         if (pageHidden) {
             lastVisibilityHiddenAt = Date.now();
         }
+        // #557: both ways. Frames that arrived while hidden say nothing about a visible freeze.
+        pauseFreezeTracking(Date.now());
         debugLog('page visibility: ' + (pageHidden ? 'hidden' : 'visible'));
     } else if(!initted) {
         postInitJobs.push(message);
