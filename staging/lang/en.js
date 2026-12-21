@@ -30,6 +30,21 @@
     "status.firstFrame": "3/3 - First frame received!",
     "status.streamReady": "3/3 - Stream ready!",
 
+    // The button that starts the server from the car (#server-panel, #667).
+    "srv.off": "The Android Auto server is off on your phone.",
+    "srv.offButton": "Turn the server on",
+    "srv.starting": "TaaDa is turning on the Android Auto server on your phone...",
+    "srv.answer": "Look at your phone: Android Auto is asking whether to allow its development settings. Tap <strong>OK</strong>.",
+    "srv.locked": "Unlock your phone: TaaDa turns the Android Auto server on by itself.",
+    "srv.ask": "The Android Auto server is off on your phone. TaaDa can turn it on for you.",
+    "srv.askButton": "Let TaaDa do it",
+    "srv.asked": "Look at your phone and answer TaaDa's question. Nothing there? Unlock it, then open TaaDa's notification.",
+    "srv.askedButton": "Ask again",
+    "srv.failed": "TaaDa could not turn the server on. Here is how to do it by hand.",
+    "srv.failedButton": "Try again",
+    "srv.manual": "Do it by hand",
+    "srv.manualHide": "Hide the steps",
+
     // Generic step 2 advice (#troubleshoot-message)
     "ts.title": "Waiting for Android Auto stream is taking longer than expected.",
     "ts.intro": "If this step takes too long, please try the following:",

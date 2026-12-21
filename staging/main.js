@@ -62,7 +62,9 @@ let zoom = Math.max(1, window.innerHeight / 1080),
     isWaitingForReload = false, // 🚨 Flag pour indiquer qu'on attend la connexion pour recharger
     reloadWait = null, // #354: the pending wait for internet, {cancellable, cancel}; one at a time
     supportId = '', // #426: from the phone's session_info message, quoted on the waiting screen
-    clientEventsEnabled = false; // the phone turns CLIENT_EVENT into PostHog events (discovery flag)
+    clientEventsEnabled = false, // the phone turns CLIENT_EVENT into PostHog events (discovery flag)
+    connectionStep = 0,
+    serverJustStarted = false; // #667: the phone has just turned the head unit server on
 
 // #377: how long the picture may stay frozen behind the discreet badge before the
 // full waiting screen. The worker closes the socket after 8 s of silence and the
@@ -83,6 +85,18 @@ const errorSubtitleElement = document.getElementById('error-subtitle');
 function tr(key, vars) {
     return window.TaadaI18n ? window.TaadaI18n.t(key, vars) : key;
 }
+
+// #667: absent when a cached index.html does not load it.
+const serverButton = window.TaadaServerButton ? window.TaadaServerButton.create({
+    t: tr,
+    press: () => demuxDecodeWorker.postMessage({action: 'START_HEADUNIT_SERVER'}),
+    report: (event) => sendClientEvent(event),
+    onChange: () => {
+        if (connectionStep === 2 && !videoFrameReceived) {
+            updateConnectionProgress(2, document.getElementById('connection-status-text').textContent);
+        }
+    }
+}) : null;
 
 // Worker progress texts are English; shown through their key.
 const PROGRESS_KEYS = {
@@ -589,7 +603,10 @@ function updateConnectionProgress(step, message) {
     if (troubleshootEl) troubleshootEl.style.display = 'none';
     if (husEl) husEl.style.display = 'none';
 
-    if (step === 2 && (husEl || troubleshootEl)) {
+    connectionStep = step;
+    // #667: a phone that says where the server stands leaves nothing to guess.
+    const phoneSays = !!serverButton && serverButton.show(step === 2);
+    if (step === 2 && !phoneSays && (husEl || troubleshootEl)) {
         const step2At = Date.now();
         // Re-read the state on every tick instead of deciding once at scheduling time:
         // aaHeadunitServerRequired and appVersion both land in the discovery handler,
@@ -599,7 +616,8 @@ function updateConnectionProgress(step, message) {
             const flagged = aaHeadunitServerRequired === true;
             const trusted = appVersion >= AA_FLAG_TRUSTED_BUILD;
             const useHus = !!husEl && (flagged || !trusted);
-            const dueMs = flagged ? STEP2_HUS_FLAGGED_MS
+            const dueMs = serverJustStarted ? STEP2_GENERIC_MS
+                : flagged ? STEP2_HUS_FLAGGED_MS
                 : useHus ? STEP2_HUS_UNTRUSTED_MS
                 : STEP2_GENERIC_MS;
             const remaining = dueMs - (Date.now() - step2At);
@@ -625,6 +643,16 @@ function updateConnectionProgress(step, message) {
         step2TimeoutId = setTimeout(tick, 1000);
     }
 
+}
+
+/**
+ * #667: the phone's word on the head unit server changed, or was lost with the link (null).
+ * Back to the timers when it says nothing more, with the time a picture takes after a start.
+ */
+function onServerState(word) {
+    if (!serverButton) return;
+    serverJustStarted = word === 'on' && (serverJustStarted || serverButton.manages());
+    serverButton.onPhone(word);
 }
 
 /**
@@ -1183,8 +1211,15 @@ function postWorkerMessages(json) {
             return;
         }
 
+        // #667: before the first picture only, the button has nothing to do after it.
+        if (e.data.hasOwnProperty('serverState')) {
+            if (!videoFrameReceived) onServerState(e.data.serverState);
+            return;
+        }
+
         // 🚨 NOUVEAU: Gérer la perte de connexion
         if (e.data.hasOwnProperty('connectionLost')) {
+            if (!videoFrameReceived) onServerState(null);
             console.error('Connection lost to server:', e.data.reason);
             lastLossReason = e.data.reason || '';
             lastLossAttempt = e.data.reconnectionAttempt || 1;
@@ -1261,6 +1296,7 @@ function postWorkerMessages(json) {
         // Hide the waiting message when first video frame is received
         if (e.data.hasOwnProperty('videoFrameReceived')) {
             console.log("Video frame received message received!", e.data);
+            if (!videoFrameReceived && serverButton) serverButton.onPicture();
             videoFrameReceived = true;
 
             // #354: the stream came back locally while the page was waiting for

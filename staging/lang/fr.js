@@ -31,6 +31,22 @@
     "status.firstFrame": "3/3 - Première image reçue !",
     "status.streamReady": "3/3 - Image prête !",
 
+    // The button that starts the server from the car (#server-panel, #667). Validated by the owner on
+    // 21/12/2026 (lang/TEXTES-667-fr.md).
+    "srv.off": "Le serveur d'Android Auto est éteint sur votre téléphone.",
+    "srv.offButton": "Allumer le serveur",
+    "srv.starting": "TaaDa allume le serveur d'Android Auto sur votre téléphone...",
+    "srv.answer": "Regardez votre téléphone : Android Auto demande s'il faut activer ses paramètres de développement. Touchez <strong>OK</strong>.",
+    "srv.locked": "Déverrouillez votre téléphone : TaaDa allume le serveur d'Android Auto tout seul.",
+    "srv.ask": "Le serveur d'Android Auto est éteint sur votre téléphone. TaaDa peut l'allumer à votre place.",
+    "srv.askButton": "Laisser TaaDa le faire",
+    "srv.asked": "Regardez votre téléphone et répondez à la question de TaaDa. Rien ne s'affiche ? Déverrouillez-le, puis ouvrez la notification de TaaDa.",
+    "srv.askedButton": "Redemander",
+    "srv.failed": "TaaDa n'a pas réussi à allumer le serveur. Voici comment le faire à la main.",
+    "srv.failedButton": "Réessayer",
+    "srv.manual": "Le faire à la main",
+    "srv.manualHide": "Masquer les étapes",
+
     // Generic step 2 advice (#troubleshoot-message)
     "ts.title": "L'image d'Android Auto met plus de temps que prévu à arriver.",
     "ts.intro": "Si cette étape dure trop longtemps, essayez ceci :",

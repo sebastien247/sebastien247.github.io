@@ -1448,6 +1448,12 @@ function handleMessage(event) {
                 return;
             }
 
+            // #667: where Android Auto's head unit server stands on the phone.
+            if (message.type === 'server_state') {
+                self.postMessage({ serverState: typeof message.state === 'string' ? message.state : null });
+                return;
+            }
+
             // Détecter le shutdown du serveur
             if (message.type === 'server_shutdown') {
                 console.warn('Server is shutting down:', message.reason);
@@ -2414,6 +2420,12 @@ self.addEventListener('message', async (message) => {
         if (socket && socket.readyState === WebSocket.OPEN) {
             console.log("Sending RESET_AA_PROFILE to Android");
             socket.sendObject({action: "RESET_AA_PROFILE"});
+        }
+    } else if (message.data.action === 'START_HEADUNIT_SERVER') {
+        // #667: the page's button. Not kept for later: a press the phone did not hear is said to
+        // the driver (server-button.js), who presses again.
+        if (socket && socket.readyState === WebSocket.OPEN) {
+            socket.sendObject({action: "START_HEADUNIT_SERVER"});
         }
     } else if (message.data.action === 'RECONNECT_LOCAL') {
         // #354: the phone announced a service stop and the page has no internet to
