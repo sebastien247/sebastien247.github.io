@@ -752,6 +752,71 @@ canvas, video {
    server" is, and it is the ONLY thing that unblocks the session. Every size
    below is budgeted so the whole box, under the progress header, fits the
    Tesla browser viewport (1180x919) with no scrolling. */
+/* #667: the button that starts the head unit server. A target for a finger at arm's length: 88 CSS px
+   high, 135 physical ones on a Tesla screen since its software 2026.26. */
+.server-panel {
+    flex-direction: column;
+    align-items: center;
+    gap: 16px;
+    width: min(760px, calc(100vw - 48px));
+    margin-top: 6px;
+    text-align: center;
+}
+
+.waiting-message .server-text {
+    margin: 0;
+    font-size: 1.5em;
+    line-height: 1.35;
+    color: #ffffff;
+    text-shadow: none;
+}
+
+.server-start {
+    min-width: min(440px, 100%);
+    min-height: 88px;
+    padding: 16px 40px;
+    border: none;
+    border-radius: 16px;
+    background: #00b2ff;
+    color: #05121a;
+    font-family: inherit;
+    font-size: 1.6em;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.server-start:active {
+    background: #4fc3f7;
+}
+
+.server-start:disabled {
+    opacity: 0.45;
+}
+
+.server-manual {
+    min-height: 64px;
+    padding: 12px 28px;
+    border: 1px solid rgba(255, 255, 255, 0.45);
+    border-radius: 14px;
+    background: transparent;
+    color: #ffffff;
+    font-family: inherit;
+    font-size: 1.1em;
+    cursor: pointer;
+}
+
+.server-start:focus-visible,
+.server-manual:focus-visible {
+    outline: 3px solid #ffffff;
+    outline-offset: 3px;
+}
+
+/* The driver's turn: nothing is loading. And the feedback pop-up must cover neither the buttons nor the steps. */
+.server-waits .loading-indicator,
+.server-says .feedback-snackbar {
+    display: none;
+}
+
 .headunit-server-message {
     max-width: 880px;
     margin-top: 10px;
