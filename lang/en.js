@@ -27,6 +27,7 @@
     "status.serverFound": "1/3 - Server found!",
     "status.connectingStream": "2/3 - Connecting to stream...",
     "status.socketConnected": "2/3 - Socket connected, waiting for stream...",
+    "status.phone": "Look at your phone: if Android Auto shows a message, tap <strong>Continue</strong>.",
     "status.firstFrame": "3/3 - First frame received!",
     "status.streamReady": "3/3 - Stream ready!",
 
@@ -77,7 +78,11 @@
     "warn.cannotConnect": "Unable to connect to server. Please check that TaaDa is running.",
 
     // Home screen, before the phone is found
-    "home.connect": "Please connect to your phone's hotspot and make sure TaaDa is running on the phone...",
+    "home.ready": "This page is ready. It still needs your phone.",
+    "home.join": "Connect the Tesla to your phone's Wi-Fi hotspot: tap the network icon at the top of the screen.",
+    "home.start": "On the phone, open TaaDa. If it shows “Start”, tap that button.",
+    "home.retry": "This page keeps trying by itself.",
+    "home.still": "Still nothing? Check that the Tesla is on the network of the phone where TaaDa is open.",
     "home.update": "Please make sure you have updated your TaaDa app to the latest version",
     "home.download": "Don't have the app yet?",
     "home.contact": "If you encounter any problems, please contact me at",

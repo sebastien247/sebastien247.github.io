@@ -28,6 +28,7 @@
     "status.serverFound": "1/3 - Téléphone trouvé !",
     "status.connectingStream": "2/3 - Connexion à l'image...",
     "status.socketConnected": "2/3 - Liaison établie, en attente de l'image...",
+    "status.phone": "Regardez votre téléphone : si Android Auto affiche un message, touchez <strong>Continuer</strong>.",
     "status.firstFrame": "3/3 - Première image reçue !",
     "status.streamReady": "3/3 - Image prête !",
 
@@ -79,7 +80,11 @@
     "warn.cannotConnect": "Impossible de joindre le téléphone. Vérifiez que TaaDa est lancé.",
 
     // Home screen, before the phone is found
-    "home.connect": "Connectez-vous au point d'accès de votre téléphone et vérifiez que TaaDa y est lancé...",
+    "home.ready": "Cette page est prête. Il manque votre téléphone.",
+    "home.join": "Reliez la Tesla au Wi-Fi de votre téléphone : touchez l'icône du réseau, en haut de l'écran.",
+    "home.start": "Sur le téléphone, ouvrez TaaDa. S'il affiche « Démarrer », touchez ce bouton.",
+    "home.retry": "Cette page réessaie toute seule.",
+    "home.still": "Toujours rien ? Vérifiez que la Tesla est bien sur le réseau du téléphone où TaaDa est ouvert.",
     "home.update": "Vérifiez que votre appli TaaDa est à jour",
     "home.download": "Vous n'avez pas encore l'appli ?",
     "home.contact": "En cas de problème, écrivez-moi à",

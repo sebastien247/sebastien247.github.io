@@ -34,6 +34,8 @@ const demuxDecodeWorker = new Worker("./async_decoder.js" + ASSET_VERSION),
     STEP2_HUS_FLAGGED_MS = 6000,
     STEP2_HUS_UNTRUSTED_MS = 8000,
     STEP2_GENERIC_MS = 20000,
+    // #686: "look at your phone", later than the guide at 6 s: a regular driver's picture comes first.
+    STEP2_PHONE_MS = 8000,
     STEP2_FALLBACK_MS = 45000;
 
 let zoom = Math.max(1, window.innerHeight / 1080),
@@ -64,7 +66,7 @@ let zoom = Math.max(1, window.innerHeight / 1080),
     supportId = '', // #426: from the phone's session_info message, quoted on the waiting screen
     clientEventsEnabled = false, // the phone turns CLIENT_EVENT into PostHog events (discovery flag)
     connectionStep = 0,
-    serverJustStarted = false; // #667: the phone has just turned the head unit server on
+    serverOn = false; // #667: the phone says that Android Auto's head unit server is on
 
 // #377: how long the picture may stay frozen behind the discreet badge before the
 // full waiting screen. The worker closes the socket after 8 s of silence and the
@@ -619,6 +621,7 @@ function updateConnectionProgress(step, message) {
     // Troubleshoot message logic for step 2
     const troubleshootEl = document.getElementById('troubleshoot-message');
     const husEl = document.getElementById('headunit-server-message');
+    const phoneHintEl = document.getElementById('phone-hint');
     // On Android Auto >= 17.4 the generic advice ("clear the cache", "restart your
     // phone") is simply wrong and step 2 will never clear on its own, so show the
     // head unit server instructions instead, and show them fast: a driver staring at a
@@ -639,6 +642,7 @@ function updateConnectionProgress(step, message) {
     }
     if (troubleshootEl) troubleshootEl.style.display = 'none';
     if (husEl) husEl.style.display = 'none';
+    if (phoneHintEl) phoneHintEl.style.display = 'none';
 
     connectionStep = step;
     // #667: a phone that says where the server stands leaves nothing to guess.
@@ -652,12 +656,14 @@ function updateConnectionProgress(step, message) {
             step2TimeoutId = null;
             const flagged = aaHeadunitServerRequired === true;
             const trusted = appVersion >= AA_FLAG_TRUSTED_BUILD;
-            const useHus = !!husEl && (flagged || !trusted);
-            const dueMs = serverJustStarted ? STEP2_GENERIC_MS
+            // The guide turns the server on: never for a phone that says it is on already.
+            const useHus = !!husEl && !serverOn && (flagged || !trusted);
+            const dueMs = !useHus ? STEP2_GENERIC_MS
                 : flagged ? STEP2_HUS_FLAGGED_MS
-                : useHus ? STEP2_HUS_UNTRUSTED_MS
-                : STEP2_GENERIC_MS;
-            const remaining = dueMs - (Date.now() - step2At);
+                : STEP2_HUS_UNTRUSTED_MS;
+            const waited = Date.now() - step2At, remaining = dueMs - waited;
+            // #686: until the advice comes, the one thing a first drive waits for on the phone.
+            if (phoneHintEl) phoneHintEl.style.display = remaining > 0 && waited >= STEP2_PHONE_MS ? 'block' : 'none';
             if (remaining > 0) {
                 step2TimeoutId = setTimeout(tick, Math.min(remaining, 1000));
                 return;
@@ -684,11 +690,11 @@ function updateConnectionProgress(step, message) {
 
 /**
  * #667: the phone's word on the head unit server changed, or was lost with the link (null).
- * Back to the timers when it says nothing more, with the time a picture takes after a start.
+ * Back to the timers when it says nothing more. "on" leaves the picture its time (#686).
  */
 function onServerState(word) {
     if (!serverButton) return;
-    serverJustStarted = word === 'on' && (serverJustStarted || serverButton.manages());
+    serverOn = word === 'on';
     serverButton.onPhone(word);
 }
 

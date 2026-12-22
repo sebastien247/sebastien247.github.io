@@ -450,6 +450,7 @@ canvas, video {
     flex-direction: column;
     padding: 20px;
     background: rgba(0, 0, 0, 0.8);
+    overflow-y: auto; /* sized to fit; a longer text than expected stays within reach */
 }
 
 .tesla-header {
@@ -538,6 +539,84 @@ canvas, video {
 .status-message .note {
     font-size: 0.9em;
     color: #aaa;
+}
+
+/* #686: the home screen while the phone is missing. Two texts take the same place, so nothing moves when
+   one follows the other: the search, then after 5 s the help (a driver whose phone is ready never sees it);
+   and at the end of the help, after a minute, what to check. Timed here and not in main.js: this help has
+   to show even when the page's code does not run. */
+.status-message,
+.home-last {
+    display: grid;
+    align-items: center;
+}
+
+.home-search,
+.home-help,
+.home-last > p {
+    grid-area: 1 / 1;
+}
+
+.home-search {
+    animation: home-leave 0s 5s forwards;
+}
+
+.home-help {
+    animation: home-come 0s 5s backwards;
+}
+
+.home-retry {
+    animation: home-leave 0s 60s forwards;
+}
+
+.home-still {
+    animation: home-come 0s 60s backwards;
+}
+
+@keyframes home-come {
+    from { visibility: hidden; }
+}
+
+@keyframes home-leave {
+    to { visibility: hidden; }
+}
+
+.status-message .home-ready {
+    margin-bottom: 10px;
+    font-size: 1.5em;
+    font-weight: 700;
+    line-height: 1.25;
+}
+
+.home-steps {
+    margin-bottom: 10px;
+    padding-inline-start: 1.5em;
+    font-size: 1.25em;
+    line-height: 1.35;
+}
+
+.home-steps li {
+    margin-bottom: 8px;
+}
+
+.home-steps li::marker {
+    color: #00B2FF;
+    font-weight: 700;
+}
+
+.status-message .home-last > p {
+    font-size: 1.1em;
+    line-height: 1.35;
+    color: #ccc;
+}
+
+.status-message .home-last > .home-still {
+    color: #ffffff;
+}
+
+/* The numbers of the steps go with the text, on the right. */
+html[lang="ar"] .home-help {
+    direction: rtl;
 }
 
 .notification-card {
@@ -735,6 +814,34 @@ canvas, video {
     }
 }
 
+/* #686: the Tesla window before the 2026.26 software (1180x919), with the help in the card. */
+@media (max-height: 960px) {
+    .tesla-container {
+        padding: 10px 20px;
+    }
+
+    .tesla-header {
+        padding: 10px 0;
+    }
+
+    .tesla-content {
+        gap: 22px;
+        padding: 10px 30px;
+    }
+
+    .download-section {
+        padding: 20px 30px;
+    }
+
+    .download-section h3 {
+        margin-bottom: 16px;
+    }
+
+    .tesla-footer {
+        padding: 0;
+    }
+}
+
 @media (max-height: 700px) {
     .tesla-content {
         gap: 15px;
@@ -742,6 +849,97 @@ canvas, video {
     
     .connection-status, .notification-card, .download-section {
         padding: 15px;
+    }
+
+    /* #686: the Tesla windows since the 2026.26 software (773x601 and 898x679). The help comes first, the
+       install code keeps its 150 px and sits beside its title. The feedback pop-up (bottom right) covers
+       neither. */
+    .tesla-container {
+        padding: 8px 20px;
+    }
+
+    .tesla-header {
+        padding: 4px 0;
+    }
+
+    .tesla-header h1 {
+        margin-bottom: 0;
+        font-size: 2em;
+    }
+
+    .tesla-header h2 {
+        font-size: 1em;
+    }
+
+    .tesla-content {
+        justify-content: flex-start;
+        gap: 10px;
+        padding: 4px 10px 0;
+    }
+
+    .status-message .home-ready {
+        margin-bottom: 6px;
+        font-size: 1.35em;
+    }
+
+    .home-steps {
+        margin-bottom: 6px;
+        font-size: 1.15em;
+        line-height: 1.3;
+    }
+
+    .home-steps li {
+        margin-bottom: 4px;
+    }
+
+    .status-message .home-last > p {
+        margin-bottom: 4px;
+        font-size: 1em;
+    }
+
+    .status-message .note {
+        margin-bottom: 0;
+    }
+
+    .download-section {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr);
+        column-gap: 28px;
+        align-items: center;
+        padding: 10px 15px;
+        text-align: start;
+    }
+
+    .download-section h3 {
+        margin: 0;
+        align-self: end;
+        font-size: 1.35em;
+    }
+
+    .download-section h3::after {
+        display: none;
+    }
+
+    .download-options {
+        display: contents;
+    }
+
+    .qr-code {
+        grid-area: 1 / 1 / 3 / 2;
+        padding: 12px;
+    }
+
+    .play-store {
+        align-self: start;
+        padding-top: 10px;
+    }
+
+    .play-store-button img {
+        height: 48px;
+    }
+
+    .tesla-footer {
+        padding: 0;
     }
 }
 
@@ -809,6 +1007,13 @@ canvas, video {
 .server-manual:focus-visible {
     outline: 3px solid #ffffff;
     outline-offset: 3px;
+}
+
+/* #686: under the progress steps, while the picture is late. */
+.waiting-message .phone-hint {
+    max-width: min(760px, calc(100vw - 48px));
+    margin: 0 0 28px;
+    text-align: center;
 }
 
 /* The driver's turn: nothing is loading. And the feedback pop-up must cover neither the buttons nor the steps. */
