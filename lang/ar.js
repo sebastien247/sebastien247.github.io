@@ -41,6 +41,12 @@
     "srv.failedButton": "إعادة المحاولة",
     "srv.manual": "تشغيله يدويًا",
     "srv.manualHide": "إخفاء الخطوات",
+
+    // The end of the free session (#demo-end, #681).
+    "demo.title": "انتهت جلستك المجانية",
+    "demo.text": "اشترك في TaaDa لتبقي Android Auto على هذه الشاشة بلا حد زمني.",
+    "demo.how": "العرض بانتظارك على هاتفك، في تطبيق TaaDa. عندما تكون السيارة متوقفة، اختر خطتك ثم انقر على <strong>ابدأ</strong>: تعيد هذه الشاشة الاتصال وحدها.",
+    "demo.again": "أو ابدأ جلسة مجانية جديدة من تطبيق TaaDa.",
     "ts.title": "صورة Android Auto تتأخر أكثر من المتوقع.",
     "ts.intro": "إذا طالت هذه الخطوة كثيرًا، جرّب ما يلي:",
     "ts.step1": "<strong>أوقف تحسين البطارية لـ Android Auto</strong> (الإعدادات &larr; التطبيقات &larr; Android Auto &larr; البطارية &larr; <strong>غير مقيّد</strong>)، ثم أوقف TaaDa وشغّله من جديد",

@@ -45,6 +45,12 @@
     "srv.manual": "Do it by hand",
     "srv.manualHide": "Hide the steps",
 
+    // The end of the free session (#demo-end, #681).
+    "demo.title": "Your free session is over",
+    "demo.text": "Subscribe to TaaDa to keep Android Auto on this screen, with no time limit.",
+    "demo.how": "The offer is waiting on your phone, in the TaaDa app. Once stopped, choose your plan, then tap <strong>Start</strong>: this screen reconnects by itself.",
+    "demo.again": "Or start a new free session from the TaaDa app.",
+
     // Generic step 2 advice (#troubleshoot-message)
     "ts.title": "Waiting for Android Auto stream is taking longer than expected.",
     "ts.intro": "If this step takes too long, please try the following:",

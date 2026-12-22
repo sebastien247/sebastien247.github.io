@@ -38,6 +38,12 @@
     "srv.failedButton": "Încearcă din nou",
     "srv.manual": "Pornește manual",
     "srv.manualHide": "Ascunde pașii",
+
+    // The end of the free session (#demo-end, #681).
+    "demo.title": "Sesiunea gratuită s-a încheiat",
+    "demo.text": "Abonați-vă la TaaDa pentru a păstra Android Auto pe acest ecran, fără limită de timp.",
+    "demo.how": "Oferta vă așteaptă pe telefon, în aplicația TaaDa. Cu mașina oprită, alegeți abonamentul, apoi atingeți <strong>Pornește</strong>: acest ecran se reconectează singur.",
+    "demo.again": "Sau porniți o nouă sesiune gratuită din aplicația TaaDa.",
     "ts.title": "Imaginea Android Auto întârzie mai mult decât era de așteptat.",
     "ts.intro": "Dacă acest pas durează prea mult, încercați următoarele:",
     "ts.step1": "<strong>Dezactivați optimizarea bateriei pentru Android Auto</strong> (Setări &rarr; Aplicații &rarr; Android Auto &rarr; Baterie &rarr; <strong>Nerestricționat</strong>), apoi opriți și porniți TaaDa",

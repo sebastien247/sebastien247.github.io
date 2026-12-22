@@ -320,6 +320,43 @@ function showErrorOverlay(message, withReload = false, opts = {}) {
     }
 }
 
+// #681: the end of the free session, announced by the phone just before it stops its servers.
+const demoEndElement = document.getElementById('demo-end');
+// The phone stops its servers right after the message: reconnecting sooner would reach a server
+// about to close.
+const DEMO_END_RECONNECT_MS = 3000;
+let demoEndTimer = null;
+
+/**
+ * Shows the end of the free session and waits, without a reload, for the phone to come back
+ * (subscribed, or a new free session): a reload with internet would replace this screen by the
+ * home page, and without internet by the browser's error page.
+ */
+function onDemoEnded() {
+    if (waitingMessageElement) {
+        waitingMessageElement.style.display = "none";
+    }
+    if (demoEndElement) {
+        demoEndElement.style.display = "flex";
+    } else {
+        showErrorOverlay(tr('demo.title'));
+    }
+    clearTimeout(demoEndTimer);
+    demoEndTimer = setTimeout(() => {
+        demoEndTimer = null;
+        // The same local reconnect as a phone restart without internet (#354).
+        isServerShuttingDown = false;
+        demuxDecodeWorker.postMessage({action: 'RECONNECT_LOCAL'});
+    }, DEMO_END_RECONNECT_MS);
+}
+
+/** A picture came back: the phone is running again. */
+function hideDemoEnd() {
+    if (demoEndElement && demoEndElement.style.display !== 'none') {
+        demoEndElement.style.display = 'none';
+    }
+}
+
 /**
  * 🚨 NOUVEAU: Cache l'overlay d'erreur
  */
@@ -1119,6 +1156,12 @@ function postWorkerMessages(json) {
             // The shutdown screen replaces any badge or pending waiting screen.
             clearConnectionLostUi();
 
+            // #681: the free session is over. Its screen stays until a picture comes back.
+            if (e.data.reason === 'demo_ended') {
+                onDemoEnded();
+                return;
+            }
+
             // Cacher le message waiting
             if (waitingMessageElement) {
                 waitingMessageElement.style.display = "none";
@@ -1296,6 +1339,7 @@ function postWorkerMessages(json) {
         // Hide the waiting message when first video frame is received
         if (e.data.hasOwnProperty('videoFrameReceived')) {
             console.log("Video frame received message received!", e.data);
+            hideDemoEnd();
             if (!videoFrameReceived && serverButton) serverButton.onPicture();
             videoFrameReceived = true;
 
