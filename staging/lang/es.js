@@ -41,6 +41,12 @@
     "srv.failedButton": "Reintentar",
     "srv.manual": "Hacerlo a mano",
     "srv.manualHide": "Ocultar los pasos",
+
+    // The end of the free session (#demo-end, #681).
+    "demo.title": "Su sesión gratuita ha terminado",
+    "demo.text": "Suscríbase a TaaDa para seguir con Android Auto en esta pantalla, sin límite de tiempo.",
+    "demo.how": "La oferta le espera en su teléfono, en la app TaaDa. Con el coche parado, elija su plan y pulse <strong>Iniciar</strong>: esta pantalla se reconecta sola.",
+    "demo.again": "O inicie una nueva sesión gratuita desde la app TaaDa.",
     "ts.title": "La imagen de Android Auto tarda más de lo previsto en llegar.",
     "ts.intro": "Si este paso dura demasiado, pruebe lo siguiente:",
     "ts.step1": "<strong>Desactive la optimización de batería para Android Auto</strong> (Ajustes &rarr; Aplicaciones &rarr; Android Auto &rarr; Batería &rarr; <strong>Sin restricciones</strong>), luego detenga e inicie TaaDa",

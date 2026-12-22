@@ -40,6 +40,12 @@
     "srv.failedButton": "Opnieuw proberen",
     "srv.manual": "Zelf doen",
     "srv.manualHide": "Stappen verbergen",
+
+    // The end of the free session (#demo-end, #681).
+    "demo.title": "Uw gratis sessie is afgelopen",
+    "demo.text": "Abonneer u op TaaDa om Android Auto zonder tijdslimiet op dit scherm te houden.",
+    "demo.how": "Het aanbod wacht op uw telefoon, in de TaaDa-app. Kies uw abonnement zodra de auto stilstaat en tik dan op <strong>Starten</strong>: dit scherm maakt vanzelf opnieuw verbinding.",
+    "demo.again": "Of start een nieuwe gratis sessie vanuit de TaaDa-app.",
     "ts.title": "Het beeld van Android Auto doet er langer over dan verwacht.",
     "ts.intro": "Duurt deze stap te lang? Probeer dan het volgende:",
     "ts.step1": "<strong>Zet batterijoptimalisatie uit voor Android Auto</strong> (Instellingen &rarr; Apps &rarr; Android Auto &rarr; Batterij &rarr; <strong>Onbeperkt</strong>), stop en start daarna TaaDa",

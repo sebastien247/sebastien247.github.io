@@ -988,3 +988,70 @@ canvas, video {
         flex: 0 0 84px;
     }
 }
+
+/* #681: the end of the free session. Above the error overlay (9999, 10001 with its button) and the
+   feedback snackbar (10000): the phone announced it, nothing else is true until a picture comes back.
+   Sized for the Tesla browser (1180x919) and the smaller 773x601 window. */
+.demo-end {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    background: #05121a;
+    z-index: 10002;
+}
+
+.demo-end-content {
+    max-width: 860px;
+    padding: 32px 48px;
+    text-align: center;
+    color: #ffffff;
+}
+
+.demo-end-phone {
+    width: 64px;
+    height: 96px;
+    margin-bottom: 18px;
+    color: #00b2ff;
+}
+
+.demo-end-content p {
+    margin: 0 0 18px;
+    line-height: 1.4;
+}
+
+.demo-end-title {
+    font-size: 2.4em;
+    font-weight: 700;
+}
+
+.demo-end-text {
+    font-size: 1.6em;
+    font-weight: 600;
+}
+
+.demo-end-how {
+    font-size: 1.35em;
+    color: rgba(255, 255, 255, 0.85);
+}
+
+.demo-end-how strong {
+    color: #00b2ff;
+}
+
+.demo-end-again {
+    margin-top: 30px !important;
+    font-size: 1.1em;
+    color: rgba(255, 255, 255, 0.6);
+}
+
+@media (max-height: 640px) {
+    .demo-end-phone { display: none; }
+    .demo-end-title { font-size: 2em; }
+    .demo-end-text { font-size: 1.35em; }
+    .demo-end-how { font-size: 1.15em; }
+}

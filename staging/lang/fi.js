@@ -40,6 +40,12 @@
     "srv.failedButton": "Yritä uudelleen",
     "srv.manual": "Tee se itse",
     "srv.manualHide": "Piilota vaiheet",
+
+    // The end of the free session (#demo-end, #681).
+    "demo.title": "Ilmainen istuntosi on päättynyt",
+    "demo.text": "Tilaa TaaDa, niin Android Auto pysyy tällä näytöllä ilman aikarajaa.",
+    "demo.how": "Tarjous odottaa puhelimessasi TaaDa-sovelluksessa. Kun auto on pysähtynyt, valitse tilauksesi ja napauta <strong>Käynnistä</strong>: tämä näyttö yhdistyy uudelleen itsestään.",
+    "demo.again": "Tai käynnistä uusi ilmainen istunto TaaDa-sovelluksesta.",
     "ts.title": "Android Auton kuvan saapuminen kestää odotettua kauemmin.",
     "ts.intro": "Jos tämä vaihe kestää liian kauan, kokeile seuraavaa:",
     "ts.step1": "<strong>Poista Android Auton akun optimointi</strong> (Asetukset &rarr; Sovellukset &rarr; Android Auto &rarr; Akku &rarr; <strong>Rajoittamaton</strong>), pysäytä ja käynnistä sitten TaaDa",

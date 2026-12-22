@@ -47,6 +47,12 @@
     "srv.manual": "Le faire à la main",
     "srv.manualHide": "Masquer les étapes",
 
+    // La fin de la session gratuite (#demo-end, #681).
+    "demo.title": "Votre session gratuite est terminée",
+    "demo.text": "Abonnez-vous à TaaDa pour garder Android Auto sur cet écran, sans limite de temps.",
+    "demo.how": "L'offre vous attend sur votre téléphone, dans l'appli TaaDa. Une fois à l'arrêt, choisissez votre formule, puis touchez <strong>Démarrer</strong> : cet écran se reconnecte tout seul.",
+    "demo.again": "Ou relancez une session gratuite depuis l'appli TaaDa.",
+
     // Generic step 2 advice (#troubleshoot-message)
     "ts.title": "L'image d'Android Auto met plus de temps que prévu à arriver.",
     "ts.intro": "Si cette étape dure trop longtemps, essayez ceci :",

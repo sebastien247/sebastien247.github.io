@@ -40,6 +40,12 @@
     "srv.failedButton": "Erneut versuchen",
     "srv.manual": "Von Hand einschalten",
     "srv.manualHide": "Schritte ausblenden",
+
+    // The end of the free session (#demo-end, #681).
+    "demo.title": "Ihre kostenlose Sitzung ist beendet",
+    "demo.text": "Abonnieren Sie TaaDa, um Android Auto ohne Zeitlimit auf diesem Bildschirm zu behalten.",
+    "demo.how": "Das Angebot wartet auf Ihrem Telefon in der TaaDa-App. Wählen Sie im Stand Ihr Abo und tippen Sie dann auf <strong>Starten</strong>: Dieser Bildschirm verbindet sich von selbst neu.",
+    "demo.again": "Oder starten Sie in der TaaDa-App eine neue kostenlose Sitzung.",
     "ts.title": "Das Bild von Android Auto braucht länger als erwartet.",
     "ts.intro": "Wenn dieser Schritt zu lange dauert, versuchen Sie Folgendes:",
     "ts.step1": "<strong>Deaktivieren Sie die Akkuoptimierung für Android Auto</strong> (Einstellungen &rarr; Apps &rarr; Android Auto &rarr; Akku &rarr; <strong>Nicht eingeschränkt</strong>), dann TaaDa stoppen und neu starten",

@@ -40,6 +40,12 @@
     "srv.failedButton": "Försök igen",
     "srv.manual": "Gör det för hand",
     "srv.manualHide": "Dölj stegen",
+
+    // The end of the free session (#demo-end, #681).
+    "demo.title": "Din gratissession är slut",
+    "demo.text": "Prenumerera på TaaDa för att behålla Android Auto på den här skärmen, utan tidsgräns.",
+    "demo.how": "Erbjudandet väntar i din telefon, i TaaDa-appen. När bilen står still väljer du abonnemang och trycker sedan på <strong>Starta</strong>: den här skärmen återansluter av sig själv.",
+    "demo.again": "Eller starta en ny gratissession från TaaDa-appen.",
     "ts.title": "Bilden från Android Auto tar längre tid än väntat.",
     "ts.intro": "Om det här steget tar för lång tid, prova följande:",
     "ts.step1": "<strong>Stäng av batterioptimering för Android Auto</strong> (Inställningar &rarr; Appar &rarr; Android Auto &rarr; Batteri &rarr; <strong>Obegränsad</strong>), stoppa och starta sedan TaaDa",

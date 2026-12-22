@@ -40,6 +40,12 @@
     "srv.failedButton": "Zkusit znovu",
     "srv.manual": "Udělat to ručně",
     "srv.manualHide": "Skrýt kroky",
+
+    // The end of the free session (#demo-end, #681).
+    "demo.title": "Vaše bezplatné sezení skončilo",
+    "demo.text": "Předplaťte si TaaDa a mějte Android Auto na této obrazovce bez časového omezení.",
+    "demo.how": "Nabídka na vás čeká v telefonu, v aplikaci TaaDa. Až auto zastaví, vyberte si tarif a klepněte na <strong>Spustit</strong>: tato obrazovka se znovu připojí sama.",
+    "demo.again": "Nebo spusťte nové bezplatné sezení v aplikaci TaaDa.",
     "ts.title": "Obraz z Android Auto přichází déle, než se čekalo.",
     "ts.intro": "Pokud tento krok trvá příliš dlouho, zkuste toto:",
     "ts.step1": "<strong>Vypněte optimalizaci baterie pro Android Auto</strong> (Nastavení &rarr; Aplikace &rarr; Android Auto &rarr; Baterie &rarr; <strong>Bez omezení</strong>), pak TaaDa zastavte a znovu spusťte",
