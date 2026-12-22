@@ -27,12 +27,12 @@
     <link href="https://fonts.googleapis.com/css2?family=Montserrat:ital,wght@0,100;0,200;0,300;0,400;0,500;0,600;0,700;0,800;0,900;1,100;1,200;1,300;1,400;1,500;1,600;1,700;1,800;1,900&display=swap" rel="stylesheet">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"/>
     <!-- <img src="mute.svg" style="position:fixed;top:calc(50% - 150px);left:calc(50% - 150px);display: none;" id="muteicon"/> -->
-    <link rel="icon" href="favicon.ico?v=31"/>
+    <link rel="icon" href="favicon.ico?v=32"/>
     <!-- #669: the language of the page. lang/en.js is the fallback, i18n.js adds the car's language. -->
-    <script src="lang/en.js?v=31"></script>
-    <script src="i18n.js?v=31"></script>
-    <link rel="stylesheet" href="styles.css?v=31">
-    <link rel="stylesheet" href="feedback.css?v=31">
+    <script src="lang/en.js?v=32"></script>
+    <script src="i18n.js?v=32"></script>
+    <link rel="stylesheet" href="styles.css?v=32">
+    <link rel="stylesheet" href="feedback.css?v=32">
     <!-- Firebase SDK (compat version for simpler integration) -->
     <script src="https://www.gstatic.com/firebasejs/12.6.0/firebase-app-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/12.6.0/firebase-firestore-compat.js"></script>
@@ -59,6 +59,9 @@
                 <span class="step-label" data-i18n="step.stream">Stream</span>
             </div>
         </div>
+        <!-- #686: the phone is found and the picture is late. Android Auto may be asking something on the phone.
+             Above the spinner: lower down the feedback pop-up would cover it. -->
+        <p id="phone-hint" class="server-text phone-hint" data-i18n="status.phone" style="display: none;">Look at your phone: if Android Auto shows a message, tap <strong>Continue</strong>.</p>
         <div class="loading-indicator"></div>
         <!-- Android Auto >= 17.4 (and >= 16.4 on Android 10 and older, where Google disabled
              the automatic wireless startup): the session can only start through AA's developer
@@ -162,9 +165,22 @@
         <div class="tesla-content">
             <div class="connection-status">
                 <div class="status-icon"></div>
+                <!-- #686: the search first, then what is missing and what to do. Timed by styles.css (home-come,
+                     home-leave), so that a driver without a phone reads it even when main.js does not run. -->
                 <div class="status-message">
-                    <p data-i18n="home.connect">Please connect to your phone's hotspot and make sure TaaDa is running on the phone...</p>
-                    <p class="note" data-i18n="home.update">Please make sure you have updated your TaaDa app to the latest version</p>
+                    <p class="home-search" data-i18n="status.discovering">1/3 - Discovering server...</p>
+                    <div class="home-help">
+                        <p class="home-ready" data-i18n="home.ready">This page is ready. It still needs your phone.</p>
+                        <ol class="home-steps">
+                            <li data-i18n="home.join">Connect the Tesla to your phone's Wi-Fi: tap the network icon at the top of the screen.</li>
+                            <li data-i18n="home.start">On the phone, open TaaDa. If it shows “Start”, tap that button.</li>
+                        </ol>
+                        <div class="home-last">
+                            <p class="home-retry" data-i18n="home.retry">This page keeps trying by itself.</p>
+                            <p class="home-still" data-i18n="home.still">Still nothing? Check that the Tesla is on the network of the phone where TaaDa is open.</p>
+                        </div>
+                        <p class="note" data-i18n="home.update">Please make sure you have updated your TaaDa app to the latest version</p>
+                    </div>
                 </div>
             </div>
             
@@ -206,15 +222,15 @@
 <!-- <script src="pcm-player.min.js"></script> -->
 <!-- Debug log helpers must load before main.js (used by the ?debug panel buffer). -->
 <script>if (window.TaadaI18n) TaadaI18n.apply();</script>
-<script src="debug-log-utils.js?v=31"></script>
-<script src="server-button.js?v=31"></script>
-<script src="main.js?v=31"></script>
+<script src="debug-log-utils.js?v=32"></script>
+<script src="server-button.js?v=32"></script>
+<script src="main.js?v=32"></script>
 
 <!-- Feedback System Modules -->
-<script src="firebase-config.js?v=31"></script>
-<script src="feedback-service.js?v=31"></script>
-<script src="feedback-dialog.js?v=31"></script>
-<script src="feedback-snackbar.js?v=31"></script>
+<script src="firebase-config.js?v=32"></script>
+<script src="feedback-service.js?v=32"></script>
+<script src="feedback-dialog.js?v=32"></script>
+<script src="feedback-snackbar.js?v=32"></script>
 <script>
     // Initialize Firebase when page loads
     document.addEventListener('DOMContentLoaded', function() {
