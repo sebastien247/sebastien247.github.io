@@ -112,11 +112,9 @@ const m = {
 const FREEZE_MS = 2000;
 let lastPaintAt = 0;      // last frame painted on the canvas, 0 before the first one
 let unpaintedSince = 0;   // first frame that arrived after lastPaintAt, 0 = none
+let paintedSinceAck = 0;  // images painted since the last ACK (#685)
 let freeze = null;        // the freeze in progress: {since, cause}
 const atLastPaint = { rx: 0, dec: 0, unpainted: 0 };
-// Dormant bench hook (the device runner and the computer bench drive it through
-// Playwright, nothing in the field calls it): drop every video frame before the decoder.
-let holdDecode = false;
 
 // Diagnostic flag (?webcodec=1): force WebCodecs and DISABLE the Broadway
 // demotion — on any decoder error, recreate the hardware decoder instead of
@@ -136,8 +134,20 @@ let wcRecoverAt = 0, wcRecoverCount = 0;
 let awaitingKeyframe = true;
 let lastKeyframeReqAt = 0;
 
+// #711: that first IDR may never come. Android Auto sends one when the video starts and none after:
+// REQUEST_KEYFRAME brings nothing (#367), and START on a running stream only repeats the codec
+// config. The gate then held every frame for good, behind a link that looked healthy. So it is not
+// closed without need (configuredSps), and it does not stay closed: heartbeat() reconnects, which
+// restarts the video, when no IDR came keyframeWaitMs after the first frame held.
+const KEYFRAME_WAIT_MS = 3000;
+const KEYFRAME_WAIT_MAX_MS = 60000;
+let configuredSps = null;                   // the SPS the decoder was last configured with
+let keyframeWaitSince = 0;                  // first frame held since the last IDR, 0 = none
+let keyframeWaitMs = KEYFRAME_WAIT_MS;      // doubled by each reconnect that brings no IDR
+
 function maybeRequestKeyframe() {
     const now = Date.now();
+    if (keyframeWaitSince === 0) { keyframeWaitSince = now; }
     if (now - lastKeyframeReqAt < 1000) { return; }   // the phone caps at 2s anyway
     lastKeyframeReqAt = now;
     try {
@@ -442,6 +452,7 @@ function switchToBroadway(reason) {
     m.bwReason = why;
     m.bwSwitches = (m.bwSwitches || 0) + 1;
     decoder = null;
+    awaitingKeyframe = true;    // it starts without any reference frame, like a fresh VideoDecoder
 
     broadwayDecoder = new Decoder({rgb: true});
     broadwayDecoder.onPictureDecoded = function (buffer){
@@ -538,7 +549,7 @@ function setupGlPipeline() {
 // flowing, so no watchdog fires) and the picture freezes until the user reloads
 // — the exact "freezes, never recovers, reload fixes it, but the log looks
 // healthy" field symptom. preventDefault makes the loss recoverable; the restored
-// handler rebuilds the pipeline and pulls a fresh keyframe so video resumes.
+// handler rebuilds the pipeline and the next frame is painted.
 function installGlContextHandlers(canvas) {
     glCanvas = canvas;
     canvas.addEventListener('webglcontextlost', (e) => {
@@ -554,8 +565,8 @@ function installGlContextHandlers(canvas) {
             setupGlPipeline();
             glContextLost = false;
             glEscalated = false;
-            awaitingKeyframe = true;     // request a clean IDR; nothing valid to paint yet
-            maybeRequestKeyframe();
+            // The decoder went on while nothing could be painted: the next frame is a whole
+            // picture, no keyframe is needed (and none would come, #711).
             debugLog('WebGL context RESTORED after ' + (Date.now() - glContextLostAt) + 'ms — render resumed');
         } catch (err) {
             debugLog('WebGL restore failed: ' + (err && err.message ? err.message : err));
@@ -569,13 +580,19 @@ function installGlContextHandlers(canvas) {
     try { __glLoseExt = gl.getExtension('WEBGL_lose_context'); } catch (e) { /* unsupported */ }
     self.__debugLoseContext = () => { try { if (__glLoseExt) __glLoseExt.loseContext(); } catch (e) { /* ignore */ } };
     self.__debugRestoreContext = () => { try { if (__glLoseExt) __glLoseExt.restoreContext(); } catch (e) { /* ignore */ } };
-    // #557 bench hook: stop feeding the decoder (frames still arrive) to provoke a no_paint
-    // freeze; releasing it asks for a keyframe, as after any gap in the decoded stream.
+    // #557 bench hook: the decoder takes no frame for a while (they still arrive) to provoke a
+    // no_paint freeze, then all of them, as after a stall. None is lost: no keyframe is needed.
+    let held = null;
     self.__debugHoldDecode = (on) => {
-        holdDecode = on === true;
-        if (!holdDecode) {
-            awaitingKeyframe = true;
-            maybeRequestKeyframe();
+        const target = held ? held.target : (decoder || broadwayDecoder);
+        if (on) {
+            held = held || { target: target, decode: target.decode, frames: [] };
+            target.decode = (frame) => { held.frames.push(frame); };
+        } else if (held) {
+            const { decode, frames } = held;
+            held = null;
+            target.decode = decode;
+            frames.forEach((frame) => target.decode(frame));
         }
     };
 }
@@ -636,11 +653,16 @@ async function renderFrame() {
     // rendered = frames actually PAINTED (fps gauge stays honest when render dies);
     // totalRendered = frames CONSUMED from the queue (backlog math — a dropped
     // frame is consumed, so it counts here either way).
-    if (painted) { m.rendered++; notePaint(); } else { m.cumUnpainted++; }
+    if (painted) { m.rendered++; paintedSinceAck++; notePaint(); } else { m.cumUnpainted++; }
     m.totalRendered++;
 
     if (pendingFrames.length < 5) {
-        socket.sendObject({action: "ACK"});
+        // #685: the phone counts the painted images from these ACKs (SessionPaintedFps.java). One
+        // ACK is one image; `n` says otherwise: the images acknowledged together after a backlog,
+        // or 0 for an image that never reached the canvas. A phone before 2.9.2 ignores it.
+        const n = paintedSinceAck;
+        paintedSinceAck = 0;
+        socket.sendObject(n === 1 ? {action: "ACK"} : {action: "ACK", n: n});
     }
     // Counted for every driver: frameRate feeds the fps of each PING, which the phone
     // reports in its session stats. R5b below only gates the debug message.
@@ -769,9 +791,6 @@ function videoMagic(dat){
         if (unpaintedSince === 0) {
             unpaintedSince = _now;
         }
-        if (holdDecode) {
-            return;
-        }
     }
     const _dt0 = Date.now();
     if (unittype === 1) {
@@ -800,7 +819,11 @@ function videoMagic(dat){
         }
 
         if(broadwayDecoder !== null) {
-            broadwayDecoder.decode(dat)
+            if (awaitingKeyframe) {
+                maybeRequestKeyframe();
+            } else {
+                broadwayDecoder.decode(dat)
+            }
         }
         m.decMs += Date.now() - _dt0;
         return;
@@ -844,15 +867,24 @@ function videoMagic(dat){
 
         if(broadwayDecoder !== null) {
             broadwayDecoder.decode(data)
+            awaitingKeyframe = false;
             idrDecoded = true;
         }
         // Dismiss the waiting overlay only on a successfully decoded IDR (never a
         // P-frame, which decodes green without a preceding keyframe). Fired here
         // so it works regardless of whether the IDR arrived as its own message or
         // wrapped behind SPS/PPS in a single message — see notifyFirstVideoFrame.
-        if (idrDecoded) notifyFirstVideoFrame();
+        if (idrDecoded) {
+            keyframeWaitSince = 0;
+            keyframeWaitMs = KEYFRAME_WAIT_MS;
+            notifyFirstVideoFrame();
+        }
         m.decMs += Date.now() - _dt0;
     }
+}
+
+function sameBytes(a, b) {
+    return b !== null && a.length === b.length && a.every((v, i) => v === b[i]);
 }
 
 function headerMagic(dat) {
@@ -873,8 +905,15 @@ function headerMagic(dat) {
         }
         sps = dat;
         if(decoder !== null) {
+            // The phone repeats this config on every START, the one the page sends after 4 s of a
+            // still screen included (#711). The decoder already runs on it: configuring again would
+            // drop its reference frames and hold every P-frame for an IDR that does not follow.
+            if (decoder.state === 'configured' && sameBytes(dat, configuredSps)) {
+                return;
+            }
             try {
                 decoder.configure(config);
+                configuredSps = dat;
                 // After configure() WebCodecs requires a key frame before any
                 // delta frame — hold P-frames until the next IDR decodes.
                 awaitingKeyframe = true;
@@ -1339,6 +1378,16 @@ function heartbeat() {
         }
     }
 
+    // #711: the frames that arrive feed every watchdog here, while the picture waits for an IDR.
+    // On a new connection the phone restarts the video, and that begins with one. The reason
+    // travels to stream_stopped: keep the "noKeyframe(" prefix, PostHog queries group on it.
+    if (keyframeWaitSince !== 0 && (lastHeartbeatAt - keyframeWaitSince) > keyframeWaitMs) {
+        keyframeWaitMs = Math.min(keyframeWaitMs * 2, KEYFRAME_WAIT_MAX_MS);
+        forceReconnect('noKeyframe(' + (lastHeartbeatAt - keyframeWaitSince) + 'ms) decoder='
+            + (decoder !== null ? 'webcodecs' : 'broadway ' + m.bwReason));
+        return;
+    }
+
     // Video-starve watchdog (F1, audit 2026-07-07; static-screen fix 2026-09-05):
     // under B1 the PONG rides its own socket, so a dead/half-open VIDEO socket
     // keeps NO_DATA and PONG_TIMEOUT fed while the picture freezes forever
@@ -1357,8 +1406,9 @@ function heartbeat() {
     // half-open TCP or a wedged sender cannot do.
     //
     // Strike 1: probe the video socket, and, once per CONNECTION, re-prime it
-    // (START is idempotent phone-side, REQUEST_KEYFRAME pulls a fresh IDR when
-    // video was merely turned off). Once per connection, not per idle episode:
+    // (START turns the video back on, with a fresh IDR, when it was merely turned
+    // off; when it was on, the phone only repeats the codec config, which
+    // headerMagic ignores, #711). Once per connection, not per idle episode:
     // the phone tracks STREAM_REQUESTED and KEYFRAME_REQUESTED on each of them,
     // and a screen like ABRP repaints every ~30 s, so a per-episode re-prime
     // cost four analytics events a minute for the whole drive. A PONG back on
@@ -1683,6 +1733,8 @@ function resetStreamStateForReconnect() {
     // The Broadway fallback has no VideoDecoder to recreate — it re-syncs on the
     // next SPS+IDR once pendingFrames and sps are cleared.
     sps = undefined;
+    awaitingKeyframe = true;
+    keyframeWaitSince = 0;
     if (broadwayDecoder === null) {
         if (decoder && decoder.state !== 'closed') {
             try { decoder.close(); } catch (e) { /* already closed */ }
@@ -1704,6 +1756,7 @@ function reasonFamily(reason) {
     if (r.indexOf('noData') === 0) return 'ND';
     if (r.indexOf('pongTimeout') === 0) return 'PT';
     if (r.indexOf('videoStarved') === 0 || r.indexOf('videoNotResumed') === 0) return 'VS';
+    if (r.indexOf('noKeyframe') === 0) return 'KF';
     if (r.indexOf('suspendStrikes') === 0 || r.indexOf('resumeAfterSuspend') === 0) return 'SU';
     if (r.indexOf('connectTimeout') === 0) return 'CT';
     return 'CL';
