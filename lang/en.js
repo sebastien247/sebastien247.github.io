@@ -89,6 +89,6 @@
     "home.reveal": "[click to reveal email]",
 
     // Pop-ups
-    "alert.newVersion": "There is a new version in playstore, please update your app.",
+    "alert.newVersion": "A new version is available on the Play Store, please update your app.",
     "alert.tooOld": "You need to run TaaDa 2.6.4 (build 73) or newer to use this page. Your current build is {build}, please update.\n\nIf the problem persists, contact me at seb.duboc.dev @ gmail.com"
 };

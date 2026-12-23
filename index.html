@@ -27,12 +27,12 @@
     <link href="https://fonts.googleapis.com/css2?family=Montserrat:ital,wght@0,100;0,200;0,300;0,400;0,500;0,600;0,700;0,800;0,900;1,100;1,200;1,300;1,400;1,500;1,600;1,700;1,800;1,900&display=swap" rel="stylesheet">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"/>
     <!-- <img src="mute.svg" style="position:fixed;top:calc(50% - 150px);left:calc(50% - 150px);display: none;" id="muteicon"/> -->
-    <link rel="icon" href="favicon.ico?v=33"/>
+    <link rel="icon" href="favicon.ico?v=34"/>
     <!-- #669: the language of the page. lang/en.js is the fallback, i18n.js adds the car's language. -->
-    <script src="lang/en.js?v=33"></script>
-    <script src="i18n.js?v=33"></script>
-    <link rel="stylesheet" href="styles.css?v=33">
-    <link rel="stylesheet" href="feedback.css?v=33">
+    <script src="lang/en.js?v=34"></script>
+    <script src="i18n.js?v=34"></script>
+    <link rel="stylesheet" href="styles.css?v=34">
+    <link rel="stylesheet" href="feedback.css?v=34">
     <!-- Firebase SDK (compat version for simpler integration) -->
     <script src="https://www.gstatic.com/firebasejs/12.6.0/firebase-app-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/12.6.0/firebase-firestore-compat.js"></script>
@@ -156,6 +156,16 @@
         <span class="stall-badge-text" data-i18n="stall.reconnecting">Reconnecting&hellip;</span>
     </div>
 
+    <!-- #302: once per version, for a phone older than the TaaDa that Google Play serves to everybody. In the place of
+         the feedback pop-up. It leaves by itself and never takes a touch: the picture and the map go on. -->
+    <div id="update-notice" class="update-notice" role="status" style="display: none;">
+        <svg class="update-notice-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM12 7v7M9 11.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <div>
+            <strong>TaaDa</strong>
+            <span data-i18n="alert.newVersion">A new version is available on the Play Store, please update your app.</span>
+        </div>
+    </div>
+
     <div class="tesla-container" id="info">
         <div class="tesla-header">
             <h1>TaaDa</h1>
@@ -222,15 +232,15 @@
 <!-- <script src="pcm-player.min.js"></script> -->
 <!-- Debug log helpers must load before main.js (used by the ?debug panel buffer). -->
 <script>if (window.TaadaI18n) TaadaI18n.apply();</script>
-<script src="debug-log-utils.js?v=33"></script>
-<script src="server-button.js?v=33"></script>
-<script src="main.js?v=33"></script>
+<script src="debug-log-utils.js?v=34"></script>
+<script src="server-button.js?v=34"></script>
+<script src="main.js?v=34"></script>
 
 <!-- Feedback System Modules -->
-<script src="firebase-config.js?v=33"></script>
-<script src="feedback-service.js?v=33"></script>
-<script src="feedback-dialog.js?v=33"></script>
-<script src="feedback-snackbar.js?v=33"></script>
+<script src="firebase-config.js?v=34"></script>
+<script src="feedback-service.js?v=34"></script>
+<script src="feedback-dialog.js?v=34"></script>
+<script src="feedback-snackbar.js?v=34"></script>
 <script>
     // Initialize Firebase when page loads
     document.addEventListener('DOMContentLoaded', function() {

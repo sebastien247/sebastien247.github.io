@@ -13,7 +13,6 @@ const ASSET_VERSION = (function () {
     }
 })();
 const demuxDecodeWorker = new Worker("./async_decoder.js" + ASSET_VERSION),
-    latestVersion = 2,
     logElement = document.getElementById('log'),
     warningElement = document.getElementById('warning'),
     canvasElement = document.querySelector('canvas'),
@@ -320,6 +319,31 @@ function showErrorOverlay(message, withReload = false, opts = {}) {
     } else {
         console.error('Error overlay elements not found');
     }
+}
+
+// #302: the version of TaaDa that Google Play serves to everybody. tools/release/page-version.mjs writes the file, and
+// it is checked against Google Play before the page goes out. Absent or unreadable: nothing is said.
+const latestVersion = fetch('latest-version.json', { cache: 'no-cache' })
+    .then((answer) => answer.json()).then((latest) => Number(latest.versionCode)).catch(() => NaN);
+const UPDATE_SEEN_KEY = 'showupdate';
+const UPDATE_NOTICE_MS = 12000;
+
+/**
+ * Tells an older phone, once per version, that Google Play has a newer TaaDa. Never an alert(): the picture waited for
+ * the driver's tap (measured: bench/browser/test-update-notice.js).
+ */
+function showUpdateNotice(build, latest) {
+    const notice = document.getElementById('update-notice');
+    let seen = 0;
+    try { seen = parseInt(localStorage.getItem(UPDATE_SEEN_KEY)) || 0; } catch (e) { /* storage blocked: said at each visit */ }
+    if (!notice || !(build < latest) || seen >= latest) return;
+    notice.style.display = 'flex';
+    bodyElement.classList.add('update-says'); // no feedback pop-up during this visit, it has the same place
+    setTimeout(() => {
+        notice.style.display = 'none';
+        // Only now: a visit cut short says it again.
+        try { localStorage.setItem(UPDATE_SEEN_KEY, latest); } catch (e) { /* storage blocked */ }
+    }, UPDATE_NOTICE_MS);
 }
 
 // #681: the end of the free session, announced by the phone just before it stops its servers.
@@ -1064,12 +1088,6 @@ function postWorkerMessages(json) {
 
     if (json.hasOwnProperty("buildversion")) {
         appVersion = parseInt(json.buildversion);
-        if (latestVersion > parseInt(json.buildversion)) {
-            if (parseInt(localStorage.getItem("showupdate")) !== latestVersion) {
-                alert(tr('alert.newVersion'));
-                localStorage.setItem("showupdate", latestVersion);
-            }
-        }
     }
 
     // Build 73+ is the floor the DEPLOYED Pages bundle already enforces — this line
@@ -1078,6 +1096,8 @@ function postWorkerMessages(json) {
     if (appVersion < 73) {
         alert(tr('alert.tooOld', { build: appVersion }));
         //return;
+    } else {
+        latestVersion.then((latest) => showUpdateNotice(appVersion, latest));
     }
 
     const forceBroadway = findGetParameter("broadway") === "1";
