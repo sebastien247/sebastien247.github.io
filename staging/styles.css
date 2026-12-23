@@ -1194,6 +1194,46 @@ html[lang="ar"] .home-help {
     }
 }
 
+/* #302: a newer TaaDa is on Google Play. The place and the look of the feedback pop-up, which skips this visit. */
+.update-notice {
+    position: fixed;
+    bottom: 20px;
+    right: 20px;
+    z-index: 10000;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    max-width: min(400px, calc(100vw - 40px));
+    padding: 14px 20px;
+    border-left: 4px solid #00b2ff;
+    border-radius: 12px;
+    background: rgba(26, 27, 31, 0.95);
+    box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.1);
+    color: #ffffff;
+    font-size: 17px;
+    font-weight: 600;
+    line-height: 1.35;
+    pointer-events: none;
+    animation: fadeIn 0.5s ease;
+}
+
+.update-notice strong {
+    display: block;
+    font-size: 19px;
+    font-weight: 700;
+    line-height: 1.2;
+}
+
+.update-notice-icon {
+    flex: 0 0 34px;
+    height: 34px;
+    color: #00b2ff;
+}
+
+.update-says .feedback-snackbar {
+    display: none;
+}
+
 /* #681: the end of the free session. Above the error overlay (9999, 10001 with its button) and the
    feedback snackbar (10000): the phone announced it, nothing else is true until a picture comes back.
    Sized for the Tesla browser (1180x919) and the smaller 773x601 window. */
