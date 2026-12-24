@@ -56,6 +56,8 @@ let zoom = Math.max(1, window.innerHeight / 1080),
     timeoutId,
     isServerShuttingDown = false, // 🚨 Flag pour éviter les actions en double lors du shutdown
     step2TimeoutId = null,
+    step2Since = 0, // the driver waits at 2/3 since then, reconnects included (#353)
+    serverWord = null, // the phone's last word on the head unit server, kept when the link drops
     step2FallbackTimeoutId = null,
     // Set from the phone's discovery response: true when the installed Android Auto
     // (>= 17.4) can only start through its developer head unit server.
@@ -171,6 +173,13 @@ function escalateConnectionLost(cause) {
         code: connectionLostCode() + (debug ? ' \u00b7 ' + lastLossReason : ''),
         waiting: true
     });
+}
+
+/** The same, its waiting screen included, unless a reload is owed (that screen has its own text). */
+function closeConnectionLostUi() {
+    const ourScreen = overlayShownAt !== 0;
+    clearConnectionLostUi();
+    if (ourScreen && !reloadWait) hideErrorOverlay();
 }
 
 /** The picture is back: drop the badge and the waiting screen, report how long it showed. */
@@ -451,6 +460,14 @@ demuxDecodeWorker.addEventListener('error', (e) => {
         return;
     }
     appendDebugLog({ ts: Date.now(), msg: '[worker-crash] ' + detail });
+    onEngineFailure(detail);
+});
+
+/**
+ * No picture can come out of this page as it is: the worker never loaded, no canvas context, or a
+ * canvas already given away. Only a new page helps, and not for ever (see WORKER_CRASH_KEY).
+ */
+function onEngineFailure(detail) {
     // Without sessionStorage nothing can be counted: no automatic reload at all,
     // rather than a reload loop.
     let crashes = 3;
@@ -460,13 +477,13 @@ demuxDecodeWorker.addEventListener('error', (e) => {
         crashes = counted; // only once the write went through: a read-only storage would count 1 forever
     } catch (err) { /* storage unavailable */ }
     if (crashes <= 2) {
-        reloadWhenOnline('worker crashed: ' + detail);
+        reloadWhenOnline('engine failed: ' + detail);
     } else {
         // The overlay cannot scroll: keep the text short enough for the Reload button
         // to stay on a 773x601 window.
         showErrorOverlay(tr('overlay.engineFailed', { detail: String(detail).slice(0, 120) }), true);
     }
-});
+}
 
 /**
  * Vérifie si le serveur est accessible
@@ -679,10 +696,12 @@ function updateConnectionProgress(step, message) {
     if (phoneHintEl) phoneHintEl.style.display = 'none';
 
     connectionStep = step;
+    if (step !== 2) step2Since = 0;
     // #667: a phone that says where the server stands leaves nothing to guess.
     const phoneSays = !!serverButton && serverButton.show(step === 2);
     if (step === 2 && !phoneSays && (husEl || troubleshootEl)) {
-        const step2At = Date.now();
+        // Not from the last connection: a page that reconnects every few seconds would never give its advice.
+        if (step2Since === 0) step2Since = Date.now();
         // Re-read the state on every tick instead of deciding once at scheduling time:
         // aaHeadunitServerRequired and appVersion both land in the discovery handler,
         // and this makes the choice independent of which runs first.
@@ -695,7 +714,7 @@ function updateConnectionProgress(step, message) {
             const dueMs = !useHus ? STEP2_GENERIC_MS
                 : flagged ? STEP2_HUS_FLAGGED_MS
                 : STEP2_HUS_UNTRUSTED_MS;
-            const waited = Date.now() - step2At, remaining = dueMs - waited;
+            const waited = Date.now() - step2Since, remaining = dueMs - waited;
             // #686: until the advice comes, the one thing a first drive waits for on the phone.
             if (phoneHintEl) phoneHintEl.style.display = remaining > 0 && waited >= STEP2_PHONE_MS ? 'block' : 'none';
             if (remaining > 0) {
@@ -711,13 +730,13 @@ function updateConnectionProgress(step, message) {
                         step2FallbackTimeoutId = null;
                         husEl.style.display = 'none';
                         troubleshootEl.style.display = 'block';
-                    }, Math.max(0, STEP2_FALLBACK_MS - (Date.now() - step2At)));
+                    }, Math.max(0, STEP2_FALLBACK_MS - (Date.now() - step2Since)));
                 }
             } else if (troubleshootEl) {
                 troubleshootEl.style.display = 'block';
             }
         };
-        step2TimeoutId = setTimeout(tick, 1000);
+        tick();
     }
 
 }
@@ -729,6 +748,11 @@ function updateConnectionProgress(step, message) {
 function onServerState(word) {
     if (!serverButton) return;
     serverOn = word === 'on';
+    // Only a new word starts the wait again, not the same one repeated on each connection.
+    if (word && word !== serverWord) {
+        serverWord = word;
+        step2Since = 0;
+    }
     serverButton.onPhone(word);
 }
 
@@ -930,6 +954,14 @@ async function checkPhone() {
                 
             } catch (error) {
                 console.log(`Port ${port} failed: ${error.message}`);
+
+                // Not the port: the phone answered, and the page failed after giving its canvas to the
+                // worker. A canvas is given once, so each further try failed the same way, for ever (#353).
+                if (offscreen) {
+                    appendDebugLog({ ts: Date.now(), msg: '[start-failed] ' + error.message });
+                    onEngineFailure(error.message);
+                    return;
+                }
                 
                 // Continuer avec le port suivant
                 if (i === MAX_PORT_RETRIES - 1) {
@@ -1270,9 +1302,7 @@ function postWorkerMessages(json) {
                 if (!recoveryConfirmTimer) {
                     recoveryConfirmTimer = setTimeout(() => {
                         recoveryConfirmTimer = null;
-                        const ourScreen = overlayShownAt !== 0;
-                        clearConnectionLostUi();
-                        if (ourScreen && !reloadWait) hideErrorOverlay();
+                        closeConnectionLostUi();
                     }, RECOVERY_CONFIRM_MS);
                 }
             }
@@ -1281,6 +1311,22 @@ function postWorkerMessages(json) {
 
         if (e.data.hasOwnProperty('freeze')) {
             onPictureFreeze(e.data.freeze);
+            return;
+        }
+
+        // #353: frames arrive and none reaches the screen. The worker is on it: the badge says so.
+        if (e.data.hasOwnProperty('pictureStuck')) {
+            if (e.data.pictureStuck) {
+                showStallBadge();
+            } else if (!escalateTimer) {   // else the link is silent too, and the badge is its own
+                hideStallBadge();
+            }
+            return;
+        }
+
+        // #353: the worker cannot show anything with this canvas.
+        if (e.data.hasOwnProperty('engineFailed')) {
+            onEngineFailure(e.data.engineFailed);
             return;
         }
 
@@ -1356,6 +1402,9 @@ function postWorkerMessages(json) {
             const progress = e.data.connectionProgress;
             updateConnectionProgress(progress.step,
                 PROGRESS_KEYS[progress.message] ? tr(PROGRESS_KEYS[progress.message]) : progress.message);
+            // #353: the phone answers again and no picture ever came: what helps the driver is the
+            // 2/3 screen and its advice, not a badge or a waiting screen over them.
+            if (progress.step === 2 && !videoFrameReceived) closeConnectionLostUi();
             // #354: reconnected locally after a phone shutdown, the socket is back and
             // only the picture is missing (Android Auto not projecting yet). Show the
             // 2/3 screen and its guidance, as the reload would have.
