@@ -23,6 +23,7 @@ let pendingFrames = [],
     frameCounter = 0,
     sps, decoder = null, socket, height, width, port, gl, heart = 0,
     glCanvas = null, // OffscreenCanvas ref, kept so the GL context can be re-fetched after a loss
+    canvas2d = null, // 2D context, only when the browser refuses WebGL (#353)
     glContextLost = false, // True between webglcontextlost and webglcontextrestored — render is paused
     glContextLostAt = 0, // Wall-clock of the last context loss (for the restore-latency log + watchdog)
     // B1 control channel: when the phone advertises controlChannelPort (build 66+),
@@ -110,18 +111,49 @@ const m = {
 // The worker reports each freeze to main.js, which adds what is on screen and relays
 // the record to the phone (CLIENT_EVENT kind "freeze"), or keeps it across a reload.
 const FREEZE_MS = 2000;
+// The driver is told of a picture stuck on a healthy link as of a silent one: same badge, after
+// the same 3 s (SOFT_STALL_TIMEOUT). A decoder may keep the last frame or two until the next one
+// comes, so a calm screen is not a stuck one: frames must keep arriving.
+const PICTURE_STUCK_MS = 3000;
+const PICTURE_STUCK_FRAMES = 5;
+let pictureStuck = false;
 let lastPaintAt = 0;      // last frame painted on the canvas, 0 before the first one
 let unpaintedSince = 0;   // first frame that arrived after lastPaintAt, 0 = none
 let paintedSinceAck = 0;  // images painted since the last ACK (#685)
 let freeze = null;        // the freeze in progress: {since, cause}
 const atLastPaint = { rx: 0, dec: 0, unpainted: 0 };
 
-// Diagnostic flag (?webcodec=1): force WebCodecs and DISABLE the Broadway
-// demotion — on any decoder error, recreate the hardware decoder instead of
-// falling to software. Lets us A/B whether Broadway is the cause of the field
-// choppiness, and doubles as the prototype of the real "recoverable fallback".
+// Diagnostic flag (?webcodec=1): no start-up test, and more failures in a row before the
+// software decoder (DECODER_FAILURES_FORCED).
 let forceWebCodec = false;
-let wcRecoverAt = 0, wcRecoverCount = 0;
+
+// ── The browser's decoder and its stand-in (#351) ────────────────────────────
+// One failure used to send the rest of the drive to the software decoder: fewer images, and a
+// worker late behind each of them. Measured on 258 phones, 22 and 23/12/2026: 7 because the
+// start-up test had no answer within a second, 2 after an error on the road. A decoder that takes
+// every frame and gives none back, without an error, is treated too, as a safety net: nobody had
+// one on page 33 (299 phones, 37 hours).
+// So a decoder that fails is replaced on the same connection, as WebRTC does before it goes to
+// software (kMaxConsequtiveHwErrors = 4), and the software decoder is a stopgap: the browser's
+// own is tested again and takes over on the next keyframe.
+const DECODER_FAILURES = 3;             // failures in a row answered by a new decoder; the next one goes to software
+const DECODER_FAILURES_FORCED = 8;      // the same with ?webcodec=1
+const DECODER_SOUND_MS = 60000;         // it gave pictures for this long: its failure is not one more in a row
+const DECODER_SILENT_MS = 4000;         // it gave nothing back for this long...
+const DECODER_SILENT_FRAMES = 17;       // ...and holds more frames than H.264 allows a decoder to keep (16)
+const HARDWARE_START_LIMIT_MS = 1000;   // the first picture does not wait longer for the start-up test...
+const HARDWARE_TEST_LIMIT_MS = 10000;   // ...which goes on: a cold GPU process answers late, not never
+const HARDWARE_RETRY_MS = [1000, 15000, 60000, 300000]; // waits before each new test, then software for good
+let decoderFailures = 0;                // in a row
+let decoderFailure = '';                // the last one, for the close reason
+let decoderSince = 0;                   // first picture out of the decoder in use, 0 = none yet
+let framesHeld = 0;                     // frames it was given since its last picture...
+let framesHeldSince = 0;                // ...and when the first of them was
+let softwareAsked = false;              // ?broadway=1: never the browser's decoder
+let hardwareTesting = false;            // a test runs, or is due
+let hardwareTests = 0;                  // HARDWARE_RETRY_MS already used
+let hardwareReady = false;              // the last test passed: the next keyframe is for the browser's decoder
+let videoRestarting = false;            // a RELOAD is sent and its keyframe not here yet
 
 // WebCodecs frame-ordering gate. A VideoDecoder MUST receive configure() (from
 // the SPS) and then a key frame (IDR) before any delta (P) frame, or decode()
@@ -142,6 +174,7 @@ let lastKeyframeReqAt = 0;
 const KEYFRAME_WAIT_MS = 3000;
 const KEYFRAME_WAIT_MAX_MS = 60000;
 let configuredSps = null;                   // the SPS the decoder was last configured with
+let lastSps = null;                         // the SPS of this connection, alone (`sps` has the PPS behind it)
 let keyframeWaitSince = 0;                  // first frame held since the last IDR, 0 = none
 let keyframeWaitMs = KEYFRAME_WAIT_MS;      // doubled by each reconnect that brings no IDR
 
@@ -155,6 +188,19 @@ function maybeRequestKeyframe() {
             socket.sendObject({action: "REQUEST_KEYFRAME"});
         }
     } catch (e) { /* next drop retries */ }
+}
+
+/**
+ * The one way to a keyframe on the same connection: RELOAD stops the video and starts it again
+ * (0.3 to 0.8 s, Android Auto 18.1 and 18.2, tools/aa-compat/ledger-keyframe.md). When none
+ * follows, heartbeat() reconnects as for any other missing keyframe.
+ */
+function restartVideo() {
+    if (!socket || socket.readyState !== WebSocket.OPEN) { return; }   // a new connection begins with one
+    if (videoRestarting) { return; }    // the keyframe on its way serves the decoder in use by then
+    videoRestarting = true;
+    if (keyframeWaitSince === 0) { keyframeWaitSince = Date.now(); }
+    socket.sendObject({action: "RELOAD"});
 }
 
 /**
@@ -206,10 +252,10 @@ const CLIENT_EVENT_QUEUE_MAX = 8;
 // page keeps its badge); videoResumeTimer reconnects when no live frame follows.
 let pendingRecovered = null;
 let videoResumeTimer = null;
-// The frames the phone wrote before and during the stall come first on the video socket, and
-// they can hold an IDR of their own. The phone answers a PING on the socket it came from and
-// in order, so the first PONG on the video socket after the recovery marks the end of that
-// backlog: the IDR behind it is the one the re-prime asked for.
+// The frames the phone wrote before and during a stall, or while the page slept, come first on
+// the video socket, and they can hold an IDR of their own. The phone answers a PING on the socket
+// it came from and in order, so the first PONG on the video socket after the re-prime marks the
+// end of that backlog: the IDR behind it is the one the re-prime asked for.
 let backlogDrained = false;
 const SOFT_RECONNECTION_THRESHOLD = 5; // Attempts after which only the UI message changes — reconnection never stops
 const BASE_RECONNECTION_DELAY = 2000; // Délai de base en ms (2 secondes)
@@ -239,6 +285,11 @@ const CLOSE_HANDSHAKE_WAIT_MS = 1500; // A forced close not acknowledged by then
 // fallback waits for PONG_TIMEOUT.
 const CONTROL_ZOMBIE_TIMEOUT = 6000;
 const VIDEO_STARVE_TIMEOUT = 4000;    // B1 only: frames stopped this long (PONG still fresh) ⇒ probe the video socket; reconnect only if it stays silent (F1)
+// #353: the same probe before the first picture, counted from the opening of the socket. The wait
+// doubles each time a socket is closed for it, so that nothing makes the page reconnect in a loop.
+const FIRST_FRAME_WAIT_MAX_MS = 60000;
+let firstFrameWaitMs = VIDEO_STARVE_TIMEOUT;
+let videoOpenedAt = 0;
 // Suspension detection (WebView backgrounded during a phone call: timers freeze,
 // the PONG/data gap is sleep time, so we re-prime instead of reconnecting).
 // Two tiers, because heartbeat-tick drift alone CANNOT distinguish a frozen
@@ -375,7 +426,23 @@ function releaseTexture(gl, texture) {
     }
 }
 
+/** #353: the same picture without WebGL, a VideoFrame or the RGBA bytes of the software decoder. */
+function drawImageTo2d(image) {
+    if (image.close) {
+        canvas2d.drawImage(image, 0, 0, width, height);
+        image.close();
+        m.vfLive--;
+    } else {
+        const rgba = new Uint8ClampedArray(image.buffer, image.byteOffset, width * height * 4);
+        canvas2d.putImageData(new ImageData(rgba, width, height), 0, 0);
+    }
+}
+
 function drawImageToCanvas(image) {
+    if (canvas2d !== null) {
+        drawImageTo2d(image);
+        return;
+    }
     const texture = getTexture(gl);
     gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
@@ -413,40 +480,108 @@ function createShader(gl, type, source) {
     gl.deleteShader(shader);
 }
 
-// reason: WHICH of the WebCodecs->Broadway demotion gates fired. Logged + kept
-// so the field tells us why a capable browser dropped to software decode (the
-// fallback is one-way and sticky until reload — see #latency-regression-260).
-function switchToBroadway(reason) {
-    const why = reason || 'unspecified';
-
-    // ?webcodec=1: never demote to software. Recreate the hardware decoder and
-    // pull a fresh keyframe instead. A storm guard (>8 recoveries / 10 s) lets a
-    // genuinely broken WebCodecs fall through to Broadway so the tab is not
-    // bricked. Only when WebCodecs exists at all (MCU1 has none).
-    if (forceWebCodec && typeof VideoDecoder !== 'undefined') {
-        const now = Date.now();
-        if (now - wcRecoverAt > 10000) { wcRecoverCount = 0; }
-        wcRecoverAt = now;
-        wcRecoverCount++;
-        if (wcRecoverCount <= 8) {
-            debugLog('wc-recover #' + wcRecoverCount + ' (forceWebCodec): ' + why);
-            m.bwReason = 'wc-recover: ' + why;
-            try {
-                if (decoder && decoder.state !== 'closed') { try { decoder.close(); } catch (e) { /* already closed */ } }
-                sps = undefined;
-                createVideoDecoder();
-                if (socket && socket.readyState === WebSocket.OPEN) {
-                    socket.sendObject({action: "REQUEST_KEYFRAME"});
-                }
-                return;
-            } catch (e) {
-                debugLog('wc-recover failed, allowing Broadway: ' + (e && e.message ? e.message : e));
-            }
-        } else {
-            debugLog('wc-recover storm (' + wcRecoverCount + '/10s) — allowing Broadway');
+/**
+ * The browser's decoder is lost: an error closes a VideoDecoder for good (W3C WebCodecs), and a
+ * silent one never comes back by itself. A new one takes its place, with the configuration of
+ * this connection, and the video starts again on a keyframe for it.
+ */
+function onDecoderFailure(why) {
+    if (decoderSince !== 0 && Date.now() - decoderSince > DECODER_SOUND_MS) {
+        decoderFailures = 0;
+        hardwareTests = 0;
+    }
+    decoderFailures++;
+    decoderFailure = why;
+    if (decoder.state !== 'closed') { decoder.close(); }
+    if (decoderFailures > (forceWebCodec ? DECODER_FAILURES_FORCED : DECODER_FAILURES)) {
+        switchToBroadway(why);
+    } else {
+        debugLog('decoder failure #' + decoderFailures + ', replaced: ' + why);
+        try {
+            createVideoDecoder();
+            if (lastSps) { configureDecoder(lastSps); }
+        } catch (e) {
+            switchToBroadway('replace-threw: ' + (e && e.message ? e.message : e));
         }
     }
+    restartVideo();
+}
 
+/**
+ * What the browser's decoder is asked for. optimizeForLatency: each frame comes out as soon as it is
+ * in. Without it Chromium's own software decoder, the one of a car whose video chip is not ready,
+ * keeps each frame until the next one: the start-up test, a single frame, never had an answer, so
+ * our own software decoder took the whole drive; and the last frame of a calm screen would stay
+ * unseen. A video chip ignores it; WebRTC always asks for it.
+ */
+function decoderConfig(codec, codedWidth, codedHeight) {
+    return {codec: codec, codedWidth: codedWidth, codedHeight: codedHeight, optimizeForLatency: true};
+}
+
+/** One picture through the browser's decoder: '' when it comes out, else why it did not. */
+function testHardwareDecoder() {
+    return new Promise((resolve) => {
+        let test = null;
+        const end = (failure) => {
+            if (test && test.state !== 'closed') { test.close(); }
+            resolve(failure);
+        };
+        try {
+            test = new VideoDecoder({
+                output: (frame) => { frame.close(); end(''); },
+                error: (e) => end('error: ' + (e && e.message ? e.message : e)),
+            });
+            test.configure(decoderConfig('avc1.42002a', 1920, 1080));
+            test.decode(new EncodedVideoChunk({type: 'key', timestamp: 0, data: TEST_PICTURE}));
+            test.flush().catch(() => {});       // no other frame follows: whatever it keeps comes out now
+        } catch (e) {
+            end('threw: ' + (e && e.message ? e.message : e));
+            return;
+        }
+        setTimeout(end, HARDWARE_TEST_LIMIT_MS, 'timeout ' + HARDWARE_TEST_LIMIT_MS + 'ms');
+    });
+}
+
+/** The software decoder runs: the browser's own is tested again, later and later. */
+function retryHardware() {
+    if (softwareAsked || hardwareTesting || typeof VideoDecoder === 'undefined') { return; }
+    // It failed on the real pictures: that the test passes says little so soon after.
+    if (decoderFailures > 0) { hardwareTests = Math.max(hardwareTests, 2); }
+    if (hardwareTests >= HARDWARE_RETRY_MS.length) { return; }
+    hardwareTesting = true;
+    setTimeout(() => testHardwareDecoder().then(onHardwareTested), HARDWARE_RETRY_MS[hardwareTests++]);
+}
+
+function onHardwareTested(failure) {
+    hardwareTesting = false;
+    debugLog('browser decoder tested again: ' + (failure || 'it works'));
+    if (failure) {
+        retryHardware();
+        return;
+    }
+    hardwareReady = true;
+    if (firstVideoFrameReceived) { restartVideo(); }   // else the first keyframe is still to come
+}
+
+/** A keyframe is here and the browser's decoder works again: it takes over from the software one. */
+function useHardware() {
+    hardwareReady = false;
+    try {
+        createVideoDecoder();
+        configureDecoder(lastSps);
+        broadwayDecoder = null;
+        debugLog('browser decoder back, after: ' + m.bwReason);
+    } catch (e) {
+        decoder = null;                 // the software one goes on, with this keyframe
+        debugLog('browser decoder not back: ' + (e && e.message ? e.message : e));
+        retryHardware();
+    }
+}
+
+// reason: WHICH of the WebCodecs->Broadway demotion gates fired. Logged + kept
+// so the field tells us why a capable browser dropped to software decode.
+function switchToBroadway(reason) {
+    const why = reason || 'unspecified';
     console.log("Switching to broadway decoder: " + why);
     debugLog('decoder fallback → Broadway: ' + why);
     m.bwReason = why;
@@ -463,6 +598,7 @@ function switchToBroadway(reason) {
             renderFrame();
         }
     }
+    retryHardware();
 }
 
 /**
@@ -474,8 +610,12 @@ function createVideoDecoder() {
     // A fresh decoder is unconfigured and needs SPS (configure) then an IDR
     // before any P-frame — gate P-frames until that first keyframe lands.
     awaitingKeyframe = true;
-    decoder = new VideoDecoder({
+    decoderSince = framesHeld = 0;
+    const own = new VideoDecoder({
         output: (frame) => {
+            if (own !== decoder) { frame.close(); return; }   // replaced meanwhile
+            if (decoderSince === 0) { decoderSince = Date.now(); }
+            framesHeld = 0;
             m.decOut++;
             m.cumDec++;
             m.vfLive++;   // GPU-backed; must be closed in drawImageToCanvas/reset
@@ -485,9 +625,25 @@ function createVideoDecoder() {
             }
         },
         error: (e) => {
-            switchToBroadway('error-cb: ' + (e && e.message ? e.message : e))
+            if (own === decoder) { onDecoderFailure('error-cb: ' + (e && e.message ? e.message : e)); }
         },
     });
+    decoder = own;
+}
+
+/** Configures the browser's decoder on an SPS. It then needs a keyframe before any P-frame. */
+function configureDecoder(spsNal) {
+    let codec = 'avc1.';
+    for (let i = 5; i < 8; ++i) { codec += spsNal[i].toString(16).padStart(2, '0'); }
+    decoder.configure(decoderConfig(codec, width, height));
+    configuredSps = spsNal;
+    awaitingKeyframe = true;
+}
+
+/** Hands one frame to the browser's decoder, and counts it until a picture comes out. */
+function feedDecoder(type, data) {
+    decoder.decode(new EncodedVideoChunk({type: type, timestamp: 0, duration: 0, data: data}));
+    if (framesHeld++ === 0) { framesHeldSince = Date.now(); }
 }
 
 // Rebuild the entire WebGL pipeline (shaders, program, buffers, attribs) on the
@@ -551,7 +707,6 @@ function setupGlPipeline() {
 // healthy" field symptom. preventDefault makes the loss recoverable; the restored
 // handler rebuilds the pipeline and the next frame is painted.
 function installGlContextHandlers(canvas) {
-    glCanvas = canvas;
     canvas.addEventListener('webglcontextlost', (e) => {
         e.preventDefault();              // REQUIRED — without it the context never restores
         glContextLost = true;
@@ -584,7 +739,9 @@ function installGlContextHandlers(canvas) {
     // no_paint freeze, then all of them, as after a stall. None is lost: no keyframe is needed.
     let held = null;
     self.__debugHoldDecode = (on) => {
-        const target = held ? held.target : (decoder || broadwayDecoder);
+        const target = decoder || broadwayDecoder;
+        // The page replaced the decoder meanwhile (#351): the frames held went with it.
+        if (held && held.target !== target) { held = null; }
         if (on) {
             held = held || { target: target, decode: target.decode, frames: [] };
             target.decode = (frame) => { held.frames.push(frame); };
@@ -597,16 +754,26 @@ function installGlContextHandlers(canvas) {
     };
 }
 
-function initCanvas(canvas, forceBroadway) {
+/** @param softwareWhy why the page starts on the software decoder, '' = it starts on the browser's */
+function initCanvas(canvas, softwareWhy) {
 
     height = canvas.height;
     width = canvas.width;
+    glCanvas = canvas;
 
+    // The browser may refuse WebGL: Chromium blocks it for a while for a site whose pages crashed
+    // its GPU process. The page then opened no connection at all and stayed at 2/3 (#353).
     gl = canvas.getContext('webgl2');
-    installGlContextHandlers(canvas);
-    setupGlPipeline();
+    if (gl) {
+        installGlContextHandlers(canvas);
+        setupGlPipeline();
+    } else {
+        canvas2d = canvas.getContext('2d', {alpha: false});
+        if (!canvas2d) { throw new Error('no canvas context (webgl2, 2d)'); }
+        debugLog('no WebGL2, pictures drawn on a 2D canvas');
+    }
 
-    if(!forceBroadway) {
+    if(!softwareWhy) {
         try {
             createVideoDecoder();
         } catch(e) {
@@ -614,9 +781,7 @@ function initCanvas(canvas, forceBroadway) {
         }
     } else {
         console.log("Forcing to broadway decoder")
-        // forceBroadway=true means INIT chose Broadway: either ?broadway=1 (MCU1)
-        // or the isWebCodecsWorkingWithDecode() probe failed/ timed out at startup.
-        switchToBroadway('init-forced (probe-fail or ?broadway=1)');
+        switchToBroadway('init-forced (' + softwareWhy + ')');
     }
 
     startSocket();
@@ -737,6 +902,7 @@ function videoMagic(dat){
         videoStarveStrikes = 0;
         videoProbeSentAt = 0;
         videoIdleVerifiedAt = 0;
+        firstFrameWaitMs = VIDEO_STARVE_TIMEOUT;
         if (videoIdleLogged) {
             videoIdleLogged = false;
             debugLog('video resumed after a static screen (same socket)');
@@ -753,10 +919,10 @@ function videoMagic(dat){
         lastSkipArrivalAt = _n;
         const drainedToLive = skipStaleDropped >= SKIP_MIN_DROPPED && gap >= SKIP_LIVE_GAP_MS;
         const capped = (_n - skipStaleStartAt) > SKIP_MAX_MS;
-        // An IDR is where the phone restarts the picture (START and REQUEST_KEYFRAME of the
-        // re-prime): on a calm screen it is the only frame that comes, dropping it left the
-        // old picture up with nothing more to decode.
-        const freshIdr = unittype === 5 && pendingRecovered !== null && backlogDrained;
+        // An IDR is where the phone restarts the picture (RELOAD of the re-prime): on a calm
+        // screen it is the only frame that comes, dropping it left the old picture up with
+        // nothing more to decode.
+        const freshIdr = unittype === 5 && backlogDrained;
         if (!drainedToLive && !capped && !freshIdr) {
             skipStaleDropped++;
             return; // drop this stale backlog frame — do NOT decode or count it
@@ -796,24 +962,18 @@ function videoMagic(dat){
     if (unittype === 1) {
         if(decoder !== null) {
             if (decoder.state === 'closed') {
-                switchToBroadway('decoder-closed-P');
+                onDecoderFailure('decoder-closed-P');
             } else if (decoder.state !== 'configured' || awaitingKeyframe) {
                 // P-frame before configure()/first keyframe (e.g. mid-GOP after a
-                // reconnect). Decoding it would throw and demote us to Broadway —
+                // reconnect). Decoding it would throw and cost us the decoder —
                 // drop it and pull a fresh IDR instead.
                 maybeRequestKeyframe();
             } else {
-                let chunk = new EncodedVideoChunk({
-                    type: 'delta',
-                    timestamp: 0,
-                    duration: 0,
-                    data: dat
-                });
                 try {
-                    decoder.decode(chunk);
+                    feedDecoder('delta', dat);
                 } catch (e) {
                     console.error("Video decoder error", e);
-                    switchToBroadway('decode-threw-P: ' + (e && e.message ? e.message : e));
+                    onDecoderFailure('decode-threw-P: ' + (e && e.message ? e.message : e));
                 }
             }
         }
@@ -839,28 +999,25 @@ function videoMagic(dat){
         }
         let data = appendByteArray(sps, dat);
         let idrDecoded = false;
+        if (decoder === null && hardwareReady) {
+            useHardware();
+        } else if (decoder !== null && decoder.state === 'closed') {
+            onDecoderFailure('decoder-closed-IDR');   // this very keyframe is for the new one
+        }
         if(decoder !== null) {
-            if (decoder.state === 'closed') {
-                switchToBroadway('decoder-closed-IDR');
-            } else if (decoder.state !== 'configured') {
+            if (decoder.state !== 'configured') {
                 // SPS seen but this (just-recreated) decoder is not configured
                 // yet; wait for the configure() the re-sent SPS triggers.
                 maybeRequestKeyframe();
             } else {
-                let chunk = new EncodedVideoChunk({
-                    type: 'key',
-                    timestamp: 0,
-                    duration: 0,
-                    data: data
-                });
                 try {
-                    decoder.decode(chunk);
+                    feedDecoder('key', data);
                     // First key frame after (re)configure decoded: P-frames may flow.
                     awaitingKeyframe = false;
                     idrDecoded = true;
                 } catch (e) {
                     console.error("Video decoder error", e);
-                    switchToBroadway('decode-threw-IDR: ' + (e && e.message ? e.message : e));
+                    onDecoderFailure('decode-threw-IDR: ' + (e && e.message ? e.message : e));
                 }
             }
         }
@@ -875,6 +1032,7 @@ function videoMagic(dat){
         // so it works regardless of whether the IDR arrived as its own message or
         // wrapped behind SPS/PPS in a single message — see notifyFirstVideoFrame.
         if (idrDecoded) {
+            videoRestarting = false;
             keyframeWaitSince = 0;
             keyframeWaitMs = KEYFRAME_WAIT_MS;
             notifyFirstVideoFrame();
@@ -891,19 +1049,7 @@ function headerMagic(dat) {
     let unittype = (dat[4] & 0x1f);
 
     if (unittype === 7) {
-        let config = {
-            codec: "avc1.",
-            codedHeight: height,
-            codedWidth: width,
-        }
-        for (let i = 5; i < 8; ++i) {
-            var h = dat[i].toString(16);
-            if (h.length < 2) {
-                h = '0' + h;
-            }
-            config.codec += h;
-        }
-        sps = dat;
+        sps = lastSps = dat;
         if(decoder !== null) {
             // The phone repeats this config on every START, the one the page sends after 4 s of a
             // still screen included (#711). The decoder already runs on it: configuring again would
@@ -912,13 +1058,9 @@ function headerMagic(dat) {
                 return;
             }
             try {
-                decoder.configure(config);
-                configuredSps = dat;
-                // After configure() WebCodecs requires a key frame before any
-                // delta frame — hold P-frames until the next IDR decodes.
-                awaitingKeyframe = true;
+                configureDecoder(dat);
             } catch (exc) {
-                switchToBroadway('configure-threw: ' + (exc && exc.message ? exc.message : exc));
+                onDecoderFailure('configure-threw: ' + (exc && exc.message ? exc.message : exc));
             }
         }
 
@@ -1005,6 +1147,7 @@ function resumeAfterSuspend(source) {
         // F1: same grace for the video-starve watchdog — the frame gap was sleep
         // time, not a dead video socket (distorts one frameAge metric sample).
         if (lastFrameAt !== 0) { lastFrameAt = now; }
+        videoOpenedAt = now;
         videoStarveStrikes = 0;
         videoProbeSentAt = 0;
         videoIdleVerifiedAt = 0;
@@ -1027,15 +1170,20 @@ function armDataWatchdog() {
  *   - skip-to-latest: the phone never flow-controls, so the frames it wrote during the gap
  *     are about to pour in back to back. Drop them instead of replaying them (see the SKIP_*
  *     constants), and close the stale decoded frames so the render loop cannot show them;
- *   - re-prime: the phone's 3 s browser-liveness dead-man turned video focus off during the
- *     gap (no PING reached it), and only a START turns it back on. START re-enables video,
- *     REQUEST_KEYFRAME pulls a fresh IDR, a PING re-baselines the watchdogs.
+ *   - re-prime: what was dropped leaves the decoder without its references, so the picture needs
+ *     a keyframe. RELOAD brings one in both cases. When no PING reached the phone for 3 s, its
+ *     dead-man turned the video off: RELOAD turns it on. When the phone kept hearing us the video
+ *     never stopped, and RELOAD restarts it, where START does nothing: we used to send START,
+ *     waited 3 s for a keyframe that could not come, then reconnected (after a stall 307 times on
+ *     70 phones, after a sleep up to 53 times on 39, 21 to 23/12/2026, #750). A PING re-baselines
+ *     the watchdogs, its answer on the video socket marks the end of the backlog.
  */
 function reprimeAfterGap(now) {
-    skippingStale = true;
+    skippingStale = lastFrameAt !== 0;   // before the first picture nothing is stale: its keyframe is the one to show
     skipStaleStartAt = now;
     skipStaleDropped = 0;
     lastSkipArrivalAt = now;
+    backlogDrained = false;
     for (const frame of pendingFrames) {
         if (frame && frame.close) { try { frame.close(); m.vfLive--; } catch (e) { /* already closed */ } }
     }
@@ -1045,11 +1193,22 @@ function reprimeAfterGap(now) {
     // backlog gauge (totalRxFrames - totalRendered) as leftover lag.
     m.totalRendered = m.totalRxFrames;
     try {
-        socket.sendObject({action: "START"});
+        if (skippingStale) {
+            videoRestarting = false;   // the keyframe of an earlier RELOAD is in what we drop
+            keyframeWaitSince = 0;     // and the wait for a new one starts now
+            restartVideo();
+        } else {
+            socket.sendObject({action: "START"});
+        }
         // PING on the control socket (when present) for a fast PONG that re-
         // baselines the watchdog; falls back to the video socket otherwise.
         m.pingsSent++;
         controlSendObject({action: "PING"});
+        if (controlChannelOpen()) {
+            // B1: that one went to the control socket. The end-of-backlog mark is the answer on this one.
+            m.pingsSent++;
+            socket.sendObject({action: "PING"});
+        }
         socket.sendObject({action: "REQUEST_KEYFRAME"});
     } catch (e) { /* next heartbeat tick retries */ }
 }
@@ -1064,21 +1223,17 @@ function noteDataReceived() {
     lastDataAt = Date.now();
     if (stallStartedAt !== 0) {
         // A suspension inside the stall already re-primed at the resume (and restarted the
-        // stall from there): a second START and keyframe request would restart the skip window.
+        // stall from there): a second one would restart the video and the skip window.
         const reprimedAtResume = lastResumeAt !== 0 && lastResumeAt >= stallStartedAt;
         endSoftStall('recovered');
         if (!reprimedAtResume) reprimeAfterGap(lastDataAt);
+        else if (keyframeWaitSince !== 0) keyframeWaitSince = lastDataAt;   // that RELOAD only gets through now
         // The frame gap was the stall: the video-starve watchdog starts over, as after a
         // suspension. Otherwise a control PONG landing before the first frame reads as
         // "control alive, video dead" and closes a link that just came back.
         videoStarveStrikes = 0;
         videoProbeSentAt = 0;
         videoIdleVerifiedAt = 0;
-        // B1: the re-prime PING rode the control socket; the end-of-backlog mark needs one
-        // on the video socket (legacy already sent it there).
-        if (controlChannelOpen()) {
-            try { m.pingsSent++; socket.sendObject({action: 'PING'}); } catch (e) { /* videoResumeTimer reconnects */ }
-        }
     }
     armDataWatchdog();
 }
@@ -1125,6 +1280,10 @@ function notePaint() {
     const now = Date.now();
     if (freeze !== null) {
         endFreeze(now, 'recovery');
+    }
+    if (pictureStuck) {
+        pictureStuck = false;
+        self.postMessage({ pictureStuck: false });
     }
     lastPaintAt = now;
     unpaintedSince = 0;
@@ -1189,6 +1348,7 @@ function pauseFreezeTracking(now) {
         endFreeze(now, 'suspend');
     }
     unpaintedSince = 0;
+    framesHeld = 0;   // nor a silent decoder: a page nobody sees may get its pictures late
 }
 
 /** Ends the current soft stall and reports it (badge cleared by the page). */
@@ -1199,9 +1359,11 @@ function endSoftStall(outcome) {
     debugLog('soft stall ended (' + outcome + ') after ' + durationMs + 'ms');
     const stall = { active: false, since: since, durationMs: durationMs, outcome: outcome };
     cancelVideoResumeWait();
-    if (outcome === 'recovered') {
+    if (outcome === 'recovered' && lastFrameAt !== 0) {
         // Told to the page by confirmVideoResumed, on the IDR that restarts the picture: any byte (a PONG)
-        // ends the stall for the watchdogs, only a picture ends it for the driver.
+        // ends the stall for the watchdogs, only a picture ends it for the driver. Without a first
+        // picture there is none to wait for: the page goes back to 2/3 and its advice (#353, 66 phones
+        // were reconnected for nothing in 30 days).
         pendingRecovered = stall;
         backlogDrained = false;
         videoResumeTimer = setTimeout(onVideoNotResumed, VIDEO_RESUME_TIMEOUT);
@@ -1318,14 +1480,20 @@ function heartbeat() {
         return;
     }
     // Event-loop health: how late is this 1 s tick beyond its schedule.
+    let tickDrift = 0;
     if (lastHeartbeatAt !== 0) {
-        const tickDrift = (Date.now() - lastHeartbeatAt) - 1000;
+        tickDrift = (Date.now() - lastHeartbeatAt) - 1000;
         if (tickDrift > m.tickDriftMax) {
             m.tickDriftMax = tickDrift;
         }
     }
     lastHeartbeatAt = Date.now();
     checkFreeze(lastHeartbeatAt);
+    if (!pageHidden && unpaintedSince !== 0 && lastHeartbeatAt - unpaintedSince > PICTURE_STUCK_MS
+        && m.totalRxFrames - atLastPaint.rx >= PICTURE_STUCK_FRAMES) {
+        pictureStuck = true;
+        self.postMessage({ pictureStuck: true });   // each second: a reconnect in between hides the badge
+    }
 
     // Silent WebGL context loss: some browsers drop the context without firing the
     // webglcontextlost event. Catch it here so the flag (and the log) reflect a
@@ -1378,13 +1546,23 @@ function heartbeat() {
         }
     }
 
+    // #351: a decoder that takes the frames and gives none back, without an error. Nothing else
+    // sees it: the link is healthy. Without the ACK of a painted image Android Auto sends some
+    // three frames a second, then ends the session after about 400 of them (two minutes). Not on
+    // a late tick: the pictures may wait behind it in the worker's own queue.
+    if (decoder !== null && !pageHidden && tickDrift < 1000 && framesHeld >= DECODER_SILENT_FRAMES
+        && (lastHeartbeatAt - framesHeldSince) > DECODER_SILENT_MS) {
+        onDecoderFailure('silent, ' + framesHeld + ' frames in ' + (lastHeartbeatAt - framesHeldSince) + 'ms');
+    }
+
     // #711: the frames that arrive feed every watchdog here, while the picture waits for an IDR.
     // On a new connection the phone restarts the video, and that begins with one. The reason
     // travels to stream_stopped: keep the "noKeyframe(" prefix, PostHog queries group on it.
-    if (keyframeWaitSince !== 0 && (lastHeartbeatAt - keyframeWaitSince) > keyframeWaitMs) {
+    // Not during a stall: nothing arrives then, and it has its own limit.
+    if (keyframeWaitSince !== 0 && stallStartedAt === 0 && (lastHeartbeatAt - keyframeWaitSince) > keyframeWaitMs) {
         keyframeWaitMs = Math.min(keyframeWaitMs * 2, KEYFRAME_WAIT_MAX_MS);
         forceReconnect('noKeyframe(' + (lastHeartbeatAt - keyframeWaitSince) + 'ms) decoder='
-            + (decoder !== null ? 'webcodecs' : 'broadway ' + m.bwReason));
+            + (decoder !== null ? 'webcodecs' : 'broadway'));
         return;
     }
 
@@ -1392,8 +1570,12 @@ function heartbeat() {
     // under B1 the PONG rides its own socket, so a dead/half-open VIDEO socket
     // keeps NO_DATA and PONG_TIMEOUT fed while the picture freezes forever
     // (bench/browser/repro-video-starve.js). Watch the video flow itself. Armed
-    // only when (a) B1 carries the PONGs and (b) frames have flowed on THIS
-    // connection, so a phone that legitimately projects nothing never trips it.
+    // only when B1 carries the PONGs.
+    //
+    // Before the first frame of a connection too (#353): a video socket that dies
+    // before the first picture left the page at 2/3 until the driver reloaded it.
+    // Android Auto may take a minute to start, or not start at all: the PING alone
+    // judges the socket then, and START is not sent a second time.
     //
     // A silent video socket is NOT proof of death: Android Auto sends no frame
     // at all while its screen does not repaint (ABRP full screen, the preflight
@@ -1420,15 +1602,18 @@ function heartbeat() {
     // control socket went silent too, the whole link is stalled (a Wi-Fi drop, also on
     // a static screen), and the two-stage no-data watchdog owns it (badge at 3 s,
     // close at 8 s); reconnecting here would close a link that may come back.
-    if (controlChannelOpen() && framesThisConn > 0 && lastFrameAt !== 0
+    const noFrameYet = framesThisConn === 0;
+    const quietSince = noFrameYet ? videoOpenedAt : lastFrameAt;
+    if (controlChannelOpen() && quietSince !== 0
         && socket && socket.readyState === WebSocket.OPEN
-        && (Date.now() - lastFrameAt) > VIDEO_STARVE_TIMEOUT) {
+        && (Date.now() - quietSince) > (noFrameYet ? firstFrameWaitMs : VIDEO_STARVE_TIMEOUT)) {
         const nowStarve = Date.now();
         if (videoProbeSentAt !== 0 && lastVideoPongAt !== 0) {
             // The video socket answered the probe: alive, the screen is static.
             if (!videoIdleLogged) {
                 videoIdleLogged = true;
-                debugLog('video idle ' + (nowStarve - lastFrameAt) + 'ms but the video socket answers PING: static screen, not reconnecting');
+                debugLog('video idle ' + (nowStarve - quietSince) + 'ms but the video socket answers PING: '
+                    + (noFrameYet ? 'no picture from the phone yet' : 'static screen') + ', not reconnecting');
             }
             videoStarveStrikes = 0;
             videoProbeSentAt = 0;
@@ -1439,7 +1624,7 @@ function heartbeat() {
             videoStarveStrikes++;
             if (videoStarveStrikes === 1) {
                 try {
-                    if (!starveReprimedThisConn) {
+                    if (!starveReprimedThisConn && !noFrameYet) {
                         starveReprimedThisConn = true;
                         debugLog('video starved ' + (nowStarve - lastFrameAt) + 'ms with fresh PONG — re-priming and probing the video socket (strike 1)');
                         socket.sendObject({action: 'START'});
@@ -1454,7 +1639,9 @@ function heartbeat() {
                     return;
                 }
             } else if (videoStarveStrikes >= 3 && lastControlPongAt > videoProbeSentAt) {
-                forceReconnect('videoStarved ' + (nowStarve - lastFrameAt) + 'ms (control PONG alive, video socket silent to PING)');
+                if (noFrameYet) { firstFrameWaitMs = Math.min(firstFrameWaitMs * 2, FIRST_FRAME_WAIT_MAX_MS); }
+                forceReconnect('videoStarved ' + (nowStarve - quietSince) + 'ms (control PONG alive, video socket silent to PING'
+                    + (noFrameYet ? ', no frame yet' : '') + ')');
                 return;
             }
         }
@@ -1568,9 +1755,8 @@ function handleVideoMessage(dat){
         m.pongsRx++;
         lastPongAt = Date.now();
         lastVideoPongAt = lastPongAt;
-        if (pendingRecovered !== null) {
-            backlogDrained = true;
-        }
+        firstFrameWaitMs = VIDEO_STARVE_TIMEOUT;
+        backlogDrained = true;
         return;
     }
     if (unittype === 1 || unittype === 5) {
@@ -1660,13 +1846,13 @@ function applyRediscoveredConfig(json) {
     width = newWidth;
     height = newHeight;
 
-    if (dimensionsChanged && gl) {
+    if (dimensionsChanged && glCanvas) {
         // Only the worker can resize the canvas after transferControlToOffscreen.
         // Assigning width/height reallocates (and clears) the drawing buffer, so
         // do it only on a real change to avoid a black flash on a plain reconnect.
-        gl.canvas.width = width;
-        gl.canvas.height = height;
-        gl.viewport(0, 0, width, height);
+        glCanvas.width = width;
+        glCanvas.height = height;
+        if (gl) { gl.viewport(0, 0, width, height); }
         console.log(`Reconnect: resized decoder/canvas to ${width}x${height}`);
     }
 
@@ -1733,7 +1919,9 @@ function resetStreamStateForReconnect() {
     // The Broadway fallback has no VideoDecoder to recreate — it re-syncs on the
     // next SPS+IDR once pendingFrames and sps are cleared.
     sps = undefined;
+    lastSps = null;
     awaitingKeyframe = true;
+    videoRestarting = false;
     keyframeWaitSince = 0;
     if (broadwayDecoder === null) {
         if (decoder && decoder.state !== 'closed') {
@@ -1763,6 +1951,19 @@ function reasonFamily(reason) {
 }
 
 /**
+ * The state of the picture's engine for the close reason, '' in the usual case. Nothing else tells
+ * the phone that this trip runs on the software decoder, or how often the browser's was replaced.
+ */
+function engineNote() {
+    const notes = [];
+    if (canvas2d !== null) { notes.push('2d'); }
+    if (broadwayDecoder !== null) { notes.push('sw ' + m.bwReason); }
+    else if (decoderFailures > 0) { notes.push('wc x' + decoderFailures + ' ' + decoderFailure); }
+    else if (m.bwSwitches) { notes.push('wc again, ' + m.bwReason); }
+    return notes.length ? ' [' + notes.join(', ') + ']' : '';
+}
+
+/**
  * Triggers an in-place reconnect of the control WebSocket without reloading the
  * page. Closing the socket fires its 'close' event — the single canonical entry
  * into socketClose(), de-duped by the isReconnecting guard.
@@ -1777,7 +1978,7 @@ function forceReconnect(reason) {
     // closedBy=REMOTE_PEER). The Tesla browser console is not collectable in the
     // field, so this close-frame relay is how we learn WHY the client bailed.
     // App-specific close code 4001 = "client liveness watchdog".
-    const closeReason = String(reason || 'forced reconnect').slice(0, 120);
+    const closeReason = (String(reason || 'forced reconnect') + engineNote()).slice(0, 120);
     if (socket && (socket.readyState === WebSocket.CONNECTING || socket.readyState === WebSocket.OPEN)) {
         console.log('Forcing in-place reconnect: closing socket (' + closeReason + ')');
         try { socket.close(4001, closeReason); } catch (e) { try { socket.close(); } catch (e2) { /* ignore */ } }
@@ -1994,9 +2195,9 @@ function startSocket() {
         // slow (backoff) reconnect is not mistaken for a Worker suspension.
         lastPongAt = Date.now();
         lastHeartbeatAt = Date.now();
-        // F1: the video-starve watchdog only arms once frames flow on THIS
-        // connection — a reconnect that gets no video stays disarmed (no loop
-        // when the phone legitimately projects nothing).
+        // F1: a phone that projects nothing answers the probe, so a reconnect that
+        // gets no video does not loop.
+        videoOpenedAt = Date.now();
         framesThisConn = 0;
         videoStarveStrikes = 0;
         lastVideoPongAt = 0;
@@ -2211,46 +2412,10 @@ function socketClose(event) {
     }, exponentialDelay);
 }
 
-async function isWebCodecsWorkingWithDecode() {
-    try {
-        const sample = new Uint8Array([
-            0,0,0,1,103,66,0,42,218,1,224,8,159,150,106,2,2,2,15,20,42,160,0,0,0,1,104,206,13,136,0,0,0,1,101,184,79,255,254,30,66,128,0,128,95,147,21,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,21,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,146,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,185,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,46,78,78,78,78,78,78,78,78,78,78,78,78,78,78,78,78,78,78,78,78,78,78,78,78,78,78,78,78,78,78,75,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,192
-        ]);
-        return await new Promise((resolve) => {
-            // settled guard: the 1 s fallback timer fires unconditionally, so
-            // without this it logs "probe timeout → Broadway" even when the probe
-            // already succeeded (the stray log that confused the field reading).
-            let settled = false;
-            const finish = (ok, logMsg) => {
-                if (settled) { return; }
-                settled = true;
-                if (logMsg) { debugLog(logMsg); }
-                resolve(ok);
-            };
-            const decoder = new VideoDecoder({
-                output: (frame) => {
-                    frame.close();
-                    finish(true);
-                },
-                error: (e) => finish(false, 'webcodecs probe error: ' + (e && e.message ? e.message : e))
-            });
-            decoder.configure({codec: 'avc1.42002a', codedHeight: 1080, codedWidth: 1920});
-            const chunk = new EncodedVideoChunk({
-                type: "key",
-                timestamp: 0,
-                data: sample
-            });
-            decoder.decode(chunk);
-            // Fallback if neither output nor error fires. A capable browser can
-            // still miss this 1 s window on a cold GPU decode service, which would
-            // wrongly condemn the whole session to Broadway — logged ONLY when it
-            // is a real timeout (the guard prevents a false log after success).
-            setTimeout(() => finish(false, 'webcodecs probe timeout (1s) → Broadway'), 1000);
-        });
-    } catch (e) {
-        return false;
-    }
-}
+// One 1080p keyframe with its SPS and PPS, for testHardwareDecoder().
+const TEST_PICTURE = new Uint8Array([
+    0,0,0,1,103,66,0,42,218,1,224,8,159,150,106,2,2,2,15,20,42,160,0,0,0,1,104,206,13,136,0,0,0,1,101,184,79,255,254,30,66,128,0,128,95,147,21,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,21,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,146,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,228,185,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,46,78,78,78,78,78,78,78,78,78,78,78,78,78,78,78,78,78,78,78,78,78,78,78,78,78,78,78,78,78,78,75,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,147,192
+]);
 
 
 let appVersion= 22;
@@ -2348,25 +2513,33 @@ self.addEventListener('message', async (message) => {
         debugMode = message.data.debug === true;
 
 
-        let useBroadway = message.data.broadway;
         forceWebCodec = message.data.forceWebCodec === true;
+        softwareAsked = !forceWebCodec && message.data.broadway === true;
 
+        let softwareWhy = softwareAsked ? '?broadway=1' : '';
         if (forceWebCodec) {
-            // Skip the probe and force WebCodecs; switchToBroadway() now recovers
-            // the hw decoder instead of demoting. Diagnostic A/B for the field.
-            useBroadway = false;
-            debugLog('forceWebCodec=1: probe skipped, Broadway demotion disabled (wc-recover)');
-        } else if(!useBroadway) {
-            const codecWorking = await isWebCodecsWorkingWithDecode();
-            if(codecWorking) {
-                console.log("webcodec functional");
-            } else {
-                console.log("webcodec broken");
-                useBroadway = true;
+            debugLog('forceWebCodec=1: start-up test skipped');
+        } else if (!softwareAsked && typeof VideoDecoder === 'undefined') {
+            softwareWhy = 'no WebCodecs';
+        } else if (!softwareAsked) {
+            const test = testHardwareDecoder();
+            softwareWhy = await Promise.race([test, new Promise((r) => setTimeout(r, HARDWARE_START_LIMIT_MS, 'timeout ' + HARDWARE_START_LIMIT_MS + 'ms'))]);
+            if (softwareWhy) {
+                debugLog('browser decoder test: ' + softwareWhy);
+                hardwareTesting = true;
+                test.then(onHardwareTested);
             }
         }
 
-        initCanvas(message.data.canvas, useBroadway);
+        try {
+            initCanvas(message.data.canvas, softwareWhy);
+        } catch (e) {
+            // Nothing to draw on, so no stream: main.js reloads the page, then says it (#353).
+            const detail = e && e.message ? e.message : String(e);
+            debugLog('start failed: ' + detail);
+            self.postMessage({ engineFailed: detail });
+            return;
+        }
         initted = true;
         if(postInitJobs.length > 0){
             postInitJobs.forEach(msg => messageHandler(msg));
@@ -2382,11 +2555,7 @@ self.addEventListener('message', async (message) => {
         if(decoder !== null && decoder.state !== 'closed') {
             try {
                 // Reconfigurer le décodeur avec les nouvelles dimensions
-                let config = {
-                    codec: "avc1.",
-                    codedHeight: height,
-                    codedWidth: width,
-                };
+                let config = decoderConfig("avc1.", width, height);
                 
                 // Ajouter le codec spécifique si nous l'avons déjà
                 if (sps && sps.length > 7) {
@@ -2413,8 +2582,7 @@ self.addEventListener('message', async (message) => {
             } catch (e) {
                 console.error("Error reconfiguring decoder:", e);
                 self.postMessage({error: "Erreur lors du changement de résolution: " + e.message});
-                // En cas d'erreur, essayer de basculer vers Broadway
-                switchToBroadway('resize-reconfigure-threw: ' + (e && e.message ? e.message : e));
+                onDecoderFailure('resize-reconfigure-threw: ' + (e && e.message ? e.message : e));
             }
         } else if (broadwayDecoder !== null) {
             // Pour Broadway, nous n'avons pas besoin de reconfiguration explicite
@@ -2432,12 +2600,11 @@ self.addEventListener('message', async (message) => {
         console.log("Resizing canvas to " + message.data.width + "x" + message.data.height);
         
         // Accéder au canvas et le redimensionner
-        const canvas = gl.canvas;
-        canvas.width = message.data.width;
-        canvas.height = message.data.height;
+        glCanvas.width = message.data.width;
+        glCanvas.height = message.data.height;
         
         // Ajuster le viewport WebGL pour correspondre aux nouvelles dimensions
-        gl.viewport(0, 0, message.data.width, message.data.height);
+        if (gl) { gl.viewport(0, 0, message.data.width, message.data.height); }
         
         // Mettre à jour les variables globales
         width = message.data.width;
