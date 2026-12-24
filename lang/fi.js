@@ -5,7 +5,7 @@
     "hus.step1": "Avaa puhelimesi <b>Asetukset</b>, kirjoita hakukenttään <b>Android Auto</b> ja avaa tulos.",
     "hus.step2": "Etsi näytöltä rivi, jossa aivan alalaidassa lukee <b>Versio</b>, tarvittaessa <b>⚙️ rattaan oikeassa yläkulmassa</b> tai <b>Lisäasetukset</b>-rivin kautta. Se riippuu puhelimestasi.",
     "hus.step3": "Napauta <b>Versio</b>-riviä 10 kertaa peräkkäin, kunnes viesti kertoo kehittäjätilan olevan päällä.<br/>⚠️ Ensimmäinen napautus vain avaa rivin ja näyttää versionumeron. Se on normaalia, jatka napauttamista.",
-    "hus.step4": "Napauta lopuksi oikeassa yläkulmassa <b>⋮</b> (kolme pistettä) ja sitten <b>Käynnistä pääyksikköpalvelin</b>.",
+    "hus.step4": "Napauta lopuksi oikeassa yläkulmassa <b>⋮</b> (kolme pistettä) ja sitten <b>Käynnistä pääyksikön palvelin</b>.",
     "hus.video": "Katso 2 minuutin video-opas",
     "hus.help": "Tarvitsetko apua? Ota yhteyttä",
     "overlay.waitingPhone": "Odotetaan puhelintasi",
@@ -13,7 +13,7 @@
 
     // The page's own sentences, translated from the French validated by the owner on 20/12/2026 (#669).
     "hus.intro": "Uusissa Android Auto -versioissa yhteys toimii vain Android Auton sisäänrakennetun <strong>pääyksikön palvelimen</strong> kautta (17.4:stä alkaen kaikissa puhelimissa, 16.4:stä alkaen Android 10:ssä ja vanhemmissa). Kytke se päälle kerran, sitten tämä näyttö yhdistää itsestään.",
-    "hus.step5": "Palaa <strong>TaaDaan</strong> ja napauta <strong>Käynnistä</strong>. Kun Android Auto näyttää tervetulonäkymän puhelimessa, napauta <strong>Jatka</strong> (oikealla alhaalla), älä koskaan Poistu.",
+    "hus.step5": "Palaa <strong>TaaDaan</strong> ja napauta <strong>Käynnistä</strong>. Kun Android Auto näyttää tervetulonäkymän puhelimessa, napauta <strong>Jatka</strong> (oikealla alhaalla), älä koskaan Sulje.",
     "hus.outro": "Puhelimen uudelleenkäynnistyksen jälkeen vain vaihe 4 pitää tehdä uudelleen.",
     "hus.scan": "<strong>Skannaa tämä koodi</strong> puhelimella tai napauta",
     "status.connecting": "Yhdistetään...",

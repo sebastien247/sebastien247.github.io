@@ -5,7 +5,7 @@
     "hus.step1": "Otevřete <b>Nastavení</b> telefonu, do vyhledávání napište <b>Android Auto</b> a otevřete výsledek.",
     "hus.step2": "Najděte na obrazovce řádek, který úplně dole zobrazuje <b>Verze</b>, v případě potřeby přes <b>⚙️ ozubené kolo vpravo nahoře</b> nebo řádek <b>Další nastavení</b>. Záleží na telefonu.",
     "hus.step3": "Klepněte 10krát za sebou na <b>Verze</b>, dokud zpráva neoznámí, že je režim pro vývojáře zapnutý.<br/>⚠️ První klepnutí jen rozbalí řádek a ukáže číslo verze. To je normální, klepejte dál.",
-    "hus.step4": "Nakonec vpravo nahoře klepněte na <b>⋮</b> (tři tečky) a poté na <b>Spustit server hlavní jednotky</b>.",
+    "hus.step4": "Nakonec vpravo nahoře klepněte na <b>⋮</b> (tři tečky) a poté na <b>Spustit server řídicí jednotky</b>.",
     "hus.video": "Zhlédnout 2minutové video",
     "hus.help": "Potřebujete pomoc? Napište nám",
     "overlay.waitingPhone": "Čekáme na váš telefon",
@@ -13,7 +13,7 @@
 
     // The page's own sentences, translated from the French validated by the owner on 20/12/2026 (#669).
     "hus.intro": "V novějších verzích Android Auto funguje připojení jen přes vestavěný <strong>server hlavní jednotky</strong> Android Auto (od 17.4 na všech telefonech, od 16.4 na Androidu 10 a starším). Zapněte ho jednou a tato obrazovka se pak připojí sama.",
-    "hus.step5": "Zpět v <strong>TaaDa</strong> klepněte na <strong>Spustit</strong>. Když Android Auto na telefonu ukáže uvítací obrazovku, klepněte na <strong>Pokračovat</strong> (vpravo dole), nikdy na Ukončit.",
+    "hus.step5": "Zpět v <strong>TaaDa</strong> klepněte na <strong>Spustit</strong>. Když Android Auto na telefonu ukáže uvítací obrazovku, klepněte na <strong>Pokračovat</strong> (vpravo dole), nikdy na Zavřít.",
     "hus.outro": "Po restartu telefonu stačí zopakovat krok 4.",
     "hus.scan": "<strong>Naskenujte tento kód</strong> telefonem, nebo klepněte na",
     "status.connecting": "Připojování...",
