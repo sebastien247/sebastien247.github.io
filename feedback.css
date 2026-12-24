@@ -7,9 +7,14 @@
    SNACKBAR COMPONENT
    =========================================== */
 
+/* What the home screen (styles.css) leaves free at the bottom of the window: the pop-up covers nothing there. */
+:root {
+    --popup-strip: 82px;
+}
+
 .feedback-snackbar {
     position: fixed;
-    bottom: 20px;
+    bottom: 12px;
     right: 20px;
     z-index: 10000; /* Always on top */
     
@@ -17,10 +22,9 @@
     align-items: center;
     gap: 15px;
     
-    background: rgba(26, 27, 31, 0.95);
-    backdrop-filter: blur(10px);
+    background: #1a1b1f;
     border-radius: 12px;
-    padding: 16px 20px;
+    padding: 10px 12px 10px 18px;
     
     box-shadow: 
         0 10px 40px rgba(0, 0, 0, 0.5),
@@ -31,7 +35,7 @@
     opacity: 0;
     transition: transform 0.3s ease-out, opacity 0.3s ease-out;
     
-    max-width: 400px;
+    max-width: min(560px, calc(100vw - 40px));
 }
 
 .feedback-snackbar-visible {
@@ -139,9 +143,8 @@
     align-items: flex-start; /* Align to top */
     padding: 16px; /* 601 px high at most on a Model 3, and the keyboard comes from below */
     
-    background: rgba(0, 0, 0, 0);
-    backdrop-filter: blur(0px);
-    
+    background: #000; /* nothing of the page shows around the form, nor around the thank-you */
+
     opacity: 0;
     visibility: hidden;
     transition: all 0.3s ease;
@@ -150,8 +153,6 @@
 .feedback-dialog-overlay.feedback-dialog-open {
     opacity: 1;
     visibility: visible;
-    background: rgba(0, 0, 0, 0.8);
-    backdrop-filter: blur(5px);
 }
 
 /* ===========================================
@@ -565,19 +566,32 @@
     .feedback-dialog {
         max-width: 480px;
     }
-}
 
-@media (max-width: 520px) {
+    /* The words and the X, then the button under them. */
+    :root {
+        --popup-strip: 130px;
+    }
+
     .feedback-snackbar {
         right: 10px;
         left: 10px;
         bottom: 10px;
         max-width: none;
-        flex-direction: column;
-        align-items: stretch;
-        gap: 12px;
+        flex-wrap: wrap;
+        gap: 10px;
     }
 
+    .feedback-snackbar-btn-dismiss {
+        order: 1;
+    }
+
+    .feedback-snackbar-btn-primary {
+        flex: 1 0 100%;
+        order: 2;
+    }
+}
+
+@media (max-width: 520px) {
     .feedback-dialog-header {
         padding: 16px 20px 12px;
     }
