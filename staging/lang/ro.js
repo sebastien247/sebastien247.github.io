@@ -75,6 +75,36 @@
     "home.download": "Nu aveți încă aplicația?",
     "home.contact": "Dacă aveți probleme, scrieți-mi la",
     "home.reveal": "[atingeți pentru a vedea adresa]",
+
+    // Feedback pop-up and form (feedback-snackbar.js, feedback-dialog.js, #739), from the French validated by the owner on 24/12/2026.
+    // No quotes inside: some go into attributes.
+    "fb.ask": "TaaDa merge bine?",
+    "fb.askText": "O problemă, o idee? Scrieți aici.",
+    "fb.open": "Spuneți-vă părerea",
+    "fb.title": "Părerea dvs. despre TaaDa",
+    "fb.rate": "Nota dvs.",
+    "fb.category": "Subiectul",
+    "fb.bug": "O problemă",
+    "fb.feature": "O idee",
+    "fb.performance": "Prea lent",
+    "fb.ui": "Afișajul",
+    "fb.general": "Altceva",
+    "fb.message": "Mesajul dvs.",
+    "fb.messageHint": "Ce s-a întâmplat? Ce ar trebui îmbunătățit?",
+    "fb.email": "E-mailul dvs., pentru răspuns",
+    "fb.cancel": "Anulează",
+    "fb.send": "Trimite",
+    "fb.sending": "Se trimite...",
+    "fb.thanks": "Mulțumesc!",
+    "fb.thanksText": "Mesajul dvs. a ajuns cu bine. Dacă este nevoie de un răspuns, îl veți primi prin e-mail.",
+    "fb.close": "Închide",
+    "fb.needStars": "Alegeți o notă.",
+    "fb.needCategory": "Alegeți un subiect.",
+    "fb.needMessage": "Scrieți mesajul dvs.",
+    "fb.needEmail": "Verificați adresa de e-mail.",
+    "fb.failed": "Trimiterea nu a reușit. Atingeți Trimite pentru a încerca din nou.",
+    "fb.slow": "Mașina nu are internet momentan. Țineți această pagină deschisă: mesajul va pleca singur.",
+
     "alert.newVersion": "Există o versiune nouă în Play Store, actualizați aplicația.",
     "alert.tooOld": "Această pagină necesită TaaDa 2.6.4 (versiunea 73) sau mai nou. Versiunea dvs. este {build}, actualizați-o.\n\nDacă problema continuă, scrieți-mi la seb.duboc.dev @ gmail.com"
 };

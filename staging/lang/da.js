@@ -77,6 +77,36 @@
     "home.download": "Har du ikke appen endnu?",
     "home.contact": "Hvis du har problemer, så skriv til mig på",
     "home.reveal": "[tryk for at se adressen]",
+
+    // Feedback pop-up and form (feedback-snackbar.js, feedback-dialog.js, #739), from the French validated by the owner on 24/12/2026.
+    // No quotes inside: some go into attributes.
+    "fb.ask": "Går alt godt med TaaDa?",
+    "fb.askText": "Et problem, en idé? Skriv her.",
+    "fb.open": "Giv feedback",
+    "fb.title": "Din feedback om TaaDa",
+    "fb.rate": "Din bedømmelse",
+    "fb.category": "Emne",
+    "fb.bug": "Et problem",
+    "fb.feature": "En idé",
+    "fb.performance": "For langsomt",
+    "fb.ui": "Skærmen",
+    "fb.general": "Noget andet",
+    "fb.message": "Din besked",
+    "fb.messageHint": "Hvad skete der? Hvad skal være bedre?",
+    "fb.email": "Din e-mail, til svaret",
+    "fb.cancel": "Annuller",
+    "fb.send": "Send",
+    "fb.sending": "Sender...",
+    "fb.thanks": "Tak!",
+    "fb.thanksText": "Din besked er kommet frem. Hvis der er brug for et svar, får du det på e-mail.",
+    "fb.close": "Luk",
+    "fb.needStars": "Vælg en bedømmelse.",
+    "fb.needCategory": "Vælg et emne.",
+    "fb.needMessage": "Skriv din besked.",
+    "fb.needEmail": "Tjek din e-mailadresse.",
+    "fb.failed": "Beskeden kunne ikke sendes. Tryk på Send for at prøve igen.",
+    "fb.slow": "Bilen har ikke internet lige nu. Hold denne side åben: beskeden sendes af sig selv.",
+
     "alert.newVersion": "Der er en ny version i Play Butik, opdater din app.",
     "alert.tooOld": "Denne side kræver TaaDa 2.6.4 (version 73) eller nyere. Din version er {build}, opdater den.\n\nHvis problemet fortsætter, så skriv til mig på seb.duboc.dev @ gmail.com"
 };

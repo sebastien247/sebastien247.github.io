@@ -346,6 +346,16 @@ function showUpdateNotice(build, latest) {
     }, UPDATE_NOTICE_MS);
 }
 
+// #739: "it does not work" is written when the phone does not answer: the support then needs the last phone of this car.
+const LAST_SUPPORT_ID_KEY = 'last_support_id';
+
+/** What the feedback form sends along (feedback-service.js): the phone, its build, and the step reached, from 0 to 3. */
+function phoneFacts() {
+    let id = supportId;
+    try { id = id || localStorage.getItem(LAST_SUPPORT_ID_KEY) || ''; } catch (e) { /* storage blocked */ }
+    return { supportId: id, appVersion: appVersion ? String(appVersion) : '', connectionStep: connectionStep };
+}
+
 // #681: the end of the free session, announced by the phone just before it stops its servers.
 const demoEndElement = document.getElementById('demo-end');
 // The phone stops its servers right after the message: reconnecting sooner would reach a server
@@ -1277,6 +1287,7 @@ function postWorkerMessages(json) {
         // #426: the phone's support ID, sent on each video connection.
         if (e.data.hasOwnProperty('sessionInfo')) {
             supportId = e.data.sessionInfo.supportId || '';
+            try { if (supportId) localStorage.setItem(LAST_SUPPORT_ID_KEY, supportId); } catch (err) { /* storage blocked */ }
             return;
         }
 
@@ -1367,6 +1378,7 @@ function postWorkerMessages(json) {
             console.log("Video frame received message received!", e.data);
             hideDemoEnd();
             if (!videoFrameReceived && serverButton) serverButton.onPicture();
+            if (!videoFrameReceived && window.FeedbackSnackbar) window.FeedbackSnackbar.onPicture();
             videoFrameReceived = true;
 
             // #354: the stream came back locally while the page was waiting for
