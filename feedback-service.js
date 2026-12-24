@@ -1,51 +1,29 @@
 /**
- * Feedback Service for TaaDa
- * Handles submission of user feedback to Firebase Firestore
+ * What leaves with the feedback form of the Tesla page (#739). The store (Firestore, collection "feedback") only takes new
+ * answers: its rules refuse to read, change or delete one, and ask for a rating from 1 to 5, a category, a date, a message of
+ * 2000 characters and an address of 100 at most. Any other field is accepted (rules read on 2026-12-23).
  */
-
 const FeedbackService = (function() {
-    // Firestore collection name
-    const COLLECTION_NAME = 'feedback';
+    const PAGE_VERSION = (/[?&]v=([^&]+)/.exec((document.currentScript && document.currentScript.src) || '') || [])[1] || '';
 
     /**
-     * Submit feedback to Firestore
-     * @param {Object} feedbackData - The feedback data to submit
-     * @param {number} feedbackData.rating - Star rating (1-5)
-     * @param {string} feedbackData.category - Feedback category
-     * @param {string} feedbackData.message - Detailed feedback message
-     * @param {string} [feedbackData.email] - Optional email for follow-up
-     * @returns {Promise<{success: boolean, message: string, id?: string}>}
+     * Send one answer.
+     * @param {{rating: number, category: string, message: string, email: string}} answer
+     * @returns {Promise<boolean>} true once the store has it. Without internet it waits, and the answer leaves with the network.
      */
-    async function submitFeedback(feedbackData) {
+    async function submit(answer) {
         try {
-            // Check if Firebase is configured
-            if (!window.FirebaseConfig || !window.FirebaseConfig.isConfigured()) {
-                console.warn('[FeedbackService] Firebase not configured - feedback will be logged only');
-                console.log('[FeedbackService] Would submit:', feedbackData);
-                
-                // Return success for demo purposes when not configured
-                return {
-                    success: true,
-                    message: 'Feedback logged (Firebase not configured)',
-                    demo: true
-                };
-            }
-
-            // Get Firestore instance
             const db = window.FirebaseConfig.getDb();
             if (!db) {
                 throw new Error('Firestore not available');
             }
+            const added = await db.collection('feedback').add({
+                ...answer,
 
-            // Prepare the document with metadata
-            const feedbackDocument = {
-                // User feedback data
-                rating: feedbackData.rating,
-                category: feedbackData.category,
-                message: feedbackData.message || '',
-                email: feedbackData.email || null,
+                // Which phone, and how far it got: supportId, appVersion, connectionStep (main.js)
+                ...phoneFacts(),
+                pageVersion: PAGE_VERSION,
 
-                // Automatic metadata
                 timestamp: firebase.firestore.FieldValue.serverTimestamp(),
                 userAgent: navigator.userAgent,
                 screenResolution: `${window.screen.width}x${window.screen.height}`,
@@ -54,75 +32,31 @@ const FeedbackService = (function() {
                 platform: navigator.platform,
                 referrer: document.referrer || null,
                 url: window.location.href
-            };
-
-            // Submit to Firestore
-            const docRef = await db.collection(COLLECTION_NAME).add(feedbackDocument);
-
-            console.log('[FeedbackService] Feedback submitted with ID:', docRef.id);
-
-            return {
-                success: true,
-                message: 'Thank you for your feedback!',
-                id: docRef.id
-            };
-
+            });
+            console.log('[FeedbackService] Feedback submitted with ID:', added.id);
+            return true;
         } catch (error) {
             console.error('[FeedbackService] Error submitting feedback:', error);
-
-            return {
-                success: false,
-                message: 'Failed to submit feedback. Please try again later.',
-                error: error.message
-            };
+            return false;
         }
     }
 
     /**
-     * Validate feedback data before submission
-     * @param {Object} feedbackData - The feedback data to validate
-     * @returns {{valid: boolean, errors: string[]}}
+     * What the driver still has to give, as keys of lang/.
      */
-    function validateFeedback(feedbackData) {
-        const errors = [];
-
-        // Rating is required and must be 1-5
-        if (!feedbackData.rating || feedbackData.rating < 1 || feedbackData.rating > 5) {
-            errors.push('Please select a rating (1-5 stars)');
-        }
-
-        // Category is required
-        if (!feedbackData.category || feedbackData.category.trim() === '') {
-            errors.push('Please select a category');
-        }
-
-        // Message is required
-        if (!feedbackData.message || feedbackData.message.trim() === '') {
-            errors.push('Please enter your feedback message');
-        } else if (feedbackData.message.length > 2000) {
-            errors.push('Message is too long (max 2000 characters)');
-        }
-
-        // Email is required and must be valid
-        if (!feedbackData.email || feedbackData.email.trim() === '') {
-            errors.push('Please enter your email address');
-        } else {
-            const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-            if (!emailRegex.test(feedbackData.email)) {
-                errors.push('Please enter a valid email address');
-            }
-        }
-
-        return {
-            valid: errors.length === 0,
-            errors: errors
-        };
+    function missing(answer) {
+        return [
+            !answer.rating && 'fb.needStars',
+            !answer.category && 'fb.needCategory',
+            !answer.message && 'fb.needMessage',
+            !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(answer.email) && 'fb.needEmail'
+        ].filter(Boolean);
     }
 
     // Public API
     return {
-        submit: submitFeedback,
-        validate: validateFeedback
+        submit: submit,
+        missing: missing
     };
 })();
 

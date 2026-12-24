@@ -77,6 +77,36 @@
     "home.download": "Heeft u de app nog niet?",
     "home.contact": "Bij problemen kunt u me mailen op",
     "home.reveal": "[tik om het adres te tonen]",
+
+    // Feedback pop-up and form (feedback-snackbar.js, feedback-dialog.js, #739), from the French validated by the owner on 24/12/2026.
+    // No quotes inside: some go into attributes.
+    "fb.ask": "Gaat alles goed met TaaDa?",
+    "fb.askText": "Probleem of idee? Meld het hier.",
+    "fb.open": "Feedback geven",
+    "fb.title": "Uw feedback over TaaDa",
+    "fb.rate": "Uw beoordeling",
+    "fb.category": "Onderwerp",
+    "fb.bug": "Een probleem",
+    "fb.feature": "Een idee",
+    "fb.performance": "Te traag",
+    "fb.ui": "De weergave",
+    "fb.general": "Iets anders",
+    "fb.message": "Uw bericht",
+    "fb.messageHint": "Wat is er gebeurd? Wat kan er beter?",
+    "fb.email": "Uw e-mail, voor het antwoord",
+    "fb.cancel": "Annuleren",
+    "fb.send": "Versturen",
+    "fb.sending": "Wordt verstuurd...",
+    "fb.thanks": "Bedankt!",
+    "fb.thanksText": "Uw bericht is goed aangekomen. Als er een antwoord nodig is, krijgt u dat per e-mail.",
+    "fb.close": "Sluiten",
+    "fb.needStars": "Kies een beoordeling.",
+    "fb.needCategory": "Kies een onderwerp.",
+    "fb.needMessage": "Schrijf uw bericht.",
+    "fb.needEmail": "Controleer uw e-mailadres.",
+    "fb.failed": "Het versturen is niet gelukt. Tik op Versturen om het opnieuw te proberen.",
+    "fb.slow": "De auto heeft nu geen internet. Houd deze pagina open: het bericht wordt vanzelf verstuurd.",
+
     "alert.newVersion": "Er staat een nieuwe versie in de Play Store, werk uw app bij.",
     "alert.tooOld": "Deze pagina vraagt TaaDa 2.6.4 (versie 73) of nieuwer. Uw versie is {build}, werk die bij.\n\nBlijft het probleem? Mail me op seb.duboc.dev @ gmail.com"
 };

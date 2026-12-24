@@ -78,6 +78,36 @@
     "home.download": "¿Aún no tiene la app?",
     "home.contact": "Si tiene algún problema, escríbame a",
     "home.reveal": "[pulse para ver la dirección]",
+
+    // Feedback pop-up and form (feedback-snackbar.js, feedback-dialog.js, #739), from the French validated by the owner on 24/12/2026.
+    // No quotes inside: some go into attributes.
+    "fb.ask": "¿Va todo bien con TaaDa?",
+    "fb.askText": "¿Un problema, una idea? Dígalo aquí.",
+    "fb.open": "Dar mi opinión",
+    "fb.title": "Su opinión sobre TaaDa",
+    "fb.rate": "Su valoración",
+    "fb.category": "Tema",
+    "fb.bug": "Un problema",
+    "fb.feature": "Una idea",
+    "fb.performance": "Muy lento",
+    "fb.ui": "La pantalla",
+    "fb.general": "Otra cosa",
+    "fb.message": "Su mensaje",
+    "fb.messageHint": "¿Qué ha pasado? ¿Qué hay que mejorar?",
+    "fb.email": "Su correo, para la respuesta",
+    "fb.cancel": "Cancelar",
+    "fb.send": "Enviar",
+    "fb.sending": "Enviando...",
+    "fb.thanks": "¡Gracias!",
+    "fb.thanksText": "Su mensaje ha llegado bien. Si hace falta una respuesta, la recibirá por correo electrónico.",
+    "fb.close": "Cerrar",
+    "fb.needStars": "Elija una valoración.",
+    "fb.needCategory": "Elija un tema.",
+    "fb.needMessage": "Escriba su mensaje.",
+    "fb.needEmail": "Compruebe su dirección de correo.",
+    "fb.failed": "No se ha podido enviar. Pulse Enviar para volver a intentarlo.",
+    "fb.slow": "El coche no tiene internet en este momento. Deje esta página abierta: el mensaje saldrá solo.",
+
     "alert.newVersion": "Hay una nueva versión en Play Store, actualice su app.",
     "alert.tooOld": "Esta página necesita TaaDa 2.6.4 (versión 73) o posterior. Su versión es la {build}, actualícela.\n\nSi el problema continúa, escríbame a seb.duboc.dev @ gmail.com"
 };

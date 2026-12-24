@@ -77,6 +77,36 @@
     "home.download": "Ještě nemáte aplikaci?",
     "home.contact": "Při potížích mi napište na",
     "home.reveal": "[klepněte pro zobrazení adresy]",
+
+    // Feedback pop-up and form (feedback-snackbar.js, feedback-dialog.js, #739), from the French validated by the owner on 24/12/2026.
+    // No quotes inside: some go into attributes.
+    "fb.ask": "Je s TaaDa vše v pořádku?",
+    "fb.askText": "Problém, nápad? Napište to sem.",
+    "fb.open": "Sdělit názor",
+    "fb.title": "Váš názor na TaaDa",
+    "fb.rate": "Vaše hodnocení",
+    "fb.category": "Téma",
+    "fb.bug": "Problém",
+    "fb.feature": "Nápad",
+    "fb.performance": "Příliš pomalé",
+    "fb.ui": "Zobrazení",
+    "fb.general": "Něco jiného",
+    "fb.message": "Vaše zpráva",
+    "fb.messageHint": "Co se stalo? Co je potřeba zlepšit?",
+    "fb.email": "Váš e-mail pro odpověď",
+    "fb.cancel": "Zrušit",
+    "fb.send": "Odeslat",
+    "fb.sending": "Odesílání...",
+    "fb.thanks": "Děkuji!",
+    "fb.thanksText": "Vaše zpráva dorazila. Pokud bude potřeba odpověď, přijde e-mailem.",
+    "fb.close": "Zavřít",
+    "fb.needStars": "Vyberte hodnocení.",
+    "fb.needCategory": "Vyberte téma.",
+    "fb.needMessage": "Napište svou zprávu.",
+    "fb.needEmail": "Zkontrolujte svou e-mailovou adresu.",
+    "fb.failed": "Odeslání se nezdařilo. Klepněte na „Odeslat“ a zkuste to znovu.",
+    "fb.slow": "Auto teď nemá internet. Nechte tuto stránku otevřenou: zpráva se odešle sama.",
+
     "alert.newVersion": "V Obchodě Play je nová verze, aktualizujte aplikaci.",
     "alert.tooOld": "Tato stránka vyžaduje TaaDa 2.6.4 (verze 73) nebo novější. Vaše verze je {build}, aktualizujte ji.\n\nPokud problém trvá, napište mi na seb.duboc.dev @ gmail.com"
 };

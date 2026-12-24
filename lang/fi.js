@@ -77,6 +77,36 @@
     "home.download": "Eikö sinulla ole vielä sovellusta?",
     "home.contact": "Jos kohtaat ongelmia, kirjoita minulle osoitteeseen",
     "home.reveal": "[napauta nähdäksesi osoitteen]",
+
+    // Feedback pop-up and form (feedback-snackbar.js, feedback-dialog.js, #739), from the French validated by the owner on 24/12/2026.
+    // No quotes inside: some go into attributes.
+    "fb.ask": "Toimiiko TaaDa hyvin?",
+    "fb.askText": "Ongelma tai idea? Kerro siitä tässä.",
+    "fb.open": "Anna palautetta",
+    "fb.title": "Palautteesi TaaDasta",
+    "fb.rate": "Arviosi",
+    "fb.category": "Aihe",
+    "fb.bug": "Ongelma",
+    "fb.feature": "Idea",
+    "fb.performance": "Liian hidas",
+    "fb.ui": "Näyttö",
+    "fb.general": "Muu asia",
+    "fb.message": "Viestisi",
+    "fb.messageHint": "Mitä tapahtui? Mitä pitäisi parantaa?",
+    "fb.email": "Sähköpostisi vastausta varten",
+    "fb.cancel": "Peruuta",
+    "fb.send": "Lähetä",
+    "fb.sending": "Lähetetään...",
+    "fb.thanks": "Kiitos!",
+    "fb.thanksText": "Viestisi on tullut perille. Jos siihen tarvitaan vastaus, saat sen sähköpostilla.",
+    "fb.close": "Sulje",
+    "fb.needStars": "Valitse arvio.",
+    "fb.needCategory": "Valitse aihe.",
+    "fb.needMessage": "Kirjoita viestisi.",
+    "fb.needEmail": "Tarkista sähköpostiosoitteesi.",
+    "fb.failed": "Lähetys ei onnistunut. Yritä uudelleen napauttamalla ”Lähetä”.",
+    "fb.slow": "Autossa ei ole nyt internetyhteyttä. Pidä tämä sivu auki: viesti lähtee itsestään.",
+
     "alert.newVersion": "Play Kaupassa on uusi versio, päivitä sovellus.",
     "alert.tooOld": "Tämä sivu vaatii TaaDa 2.6.4:n (versio 73) tai uudemman. Versiosi on {build}, päivitä se.\n\nJos ongelma jatkuu, kirjoita minulle osoitteeseen seb.duboc.dev @ gmail.com"
 };

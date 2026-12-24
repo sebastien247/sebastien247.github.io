@@ -77,6 +77,36 @@
     "home.download": "Δεν έχετε ακόμα την εφαρμογή;",
     "home.contact": "Αν έχετε πρόβλημα, γράψτε μου στο",
     "home.reveal": "[πατήστε για να δείτε τη διεύθυνση]",
+
+    // Feedback pop-up and form (feedback-snackbar.js, feedback-dialog.js, #739), from the French validated by the owner on 24/12/2026.
+    // No quotes inside: some go into attributes.
+    "fb.ask": "Όλα καλά με το TaaDa;",
+    "fb.askText": "Ένα πρόβλημα, μια ιδέα; Γράψτε το εδώ.",
+    "fb.open": "Πείτε τη γνώμη σας",
+    "fb.title": "Η γνώμη σας για το TaaDa",
+    "fb.rate": "Η βαθμολογία σας",
+    "fb.category": "Θέμα",
+    "fb.bug": "Ένα πρόβλημα",
+    "fb.feature": "Μια ιδέα",
+    "fb.performance": "Πολύ αργό",
+    "fb.ui": "Η εμφάνιση",
+    "fb.general": "Κάτι άλλο",
+    "fb.message": "Το μήνυμά σας",
+    "fb.messageHint": "Τι συνέβη; Τι πρέπει να βελτιωθεί;",
+    "fb.email": "Το email σας, για την απάντηση",
+    "fb.cancel": "Ακύρωση",
+    "fb.send": "Αποστολή",
+    "fb.sending": "Γίνεται αποστολή...",
+    "fb.thanks": "Ευχαριστώ!",
+    "fb.thanksText": "Το μήνυμά σας έφτασε. Αν χρειάζεται απάντηση, θα τη λάβετε με email.",
+    "fb.close": "Κλείσιμο",
+    "fb.needStars": "Επιλέξτε βαθμολογία.",
+    "fb.needCategory": "Επιλέξτε θέμα.",
+    "fb.needMessage": "Γράψτε το μήνυμά σας.",
+    "fb.needEmail": "Ελέγξτε τη διεύθυνση email σας.",
+    "fb.failed": "Η αποστολή απέτυχε. Πατήστε «Αποστολή» για να δοκιμάσετε ξανά.",
+    "fb.slow": "Το αυτοκίνητο δεν έχει internet αυτή τη στιγμή. Κρατήστε αυτή τη σελίδα ανοιχτή: το μήνυμα θα φύγει μόνο του.",
+
     "alert.newVersion": "Υπάρχει νέα έκδοση στο Play Store, ενημερώστε την εφαρμογή.",
     "alert.tooOld": "Αυτή η σελίδα χρειάζεται TaaDa 2.6.4 (έκδοση 73) ή νεότερο. Η έκδοσή σας είναι {build}, ενημερώστε την.\n\nΑν το πρόβλημα συνεχίζεται, γράψτε μου στο seb.duboc.dev @ gmail.com"
 };

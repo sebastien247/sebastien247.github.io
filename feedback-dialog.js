@@ -1,139 +1,102 @@
 /**
- * Feedback Dialog Component for TaaDa
- * Modal overlay with feedback form including star rating, category, message, and optional email
+ * The feedback form of the Tesla page: stars, subject, message, address (#739).
+ *
+ * One answer leaves once, whatever the number of taps, and the thank-you takes the place of the form. The words are those of
+ * lang/ (fb.*), in the language of the car.
  */
-
 const FeedbackDialog = (function() {
-    // State
+    // The store keeps these words, the driver reads fb.<word>.
+    const CATEGORIES = { bug: '🐛', feature: '💡', performance: '⚡', ui: '🎨', general: '💬' };
+    // Without internet the store never answers: it waits, and the message leaves when the network is back.
+    const SLOW_MS = 10000;
+
+    const t = (key) => window.TaadaI18n.t(key);
+    const byId = (id) => document.getElementById(id);
+
     let dialogElement = null;
     let isOpen = false;
+    let isSending = false;
     let currentRating = 0;
 
-    // Categories available for feedback
-    const CATEGORIES = [
-        { value: '', label: 'Select a category...' },
-        { value: 'bug', label: '🐛 Bug Report' },
-        { value: 'feature', label: '💡 Feature Request' },
-        { value: 'performance', label: '⚡ Performance Issue' },
-        { value: 'ui', label: '🎨 UI/UX Feedback' },
-        { value: 'general', label: '💬 General Feedback' }
-    ];
+    const STAR = '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" fill="currentColor"><path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/></svg>';
 
     /**
      * Create the dialog HTML element
      */
     function createDialog() {
-        // Check if already exists
-        if (document.getElementById('feedback-dialog')) {
-            dialogElement = document.getElementById('feedback-dialog');
-            return;
-        }
+        if (dialogElement) return;
 
-            const categoryOptions = CATEGORIES.slice(1).map(cat => `
-                <div class="feedback-radio-option">
-                    <input type="radio" name="feedback-category" id="cat-${cat.value}" value="${cat.value}" class="feedback-radio-input" required>
-                    <label for="cat-${cat.value}" class="feedback-radio-label">${cat.label}</label>
-                </div>
-            `).join('');
+        const stars = [1, 2, 3, 4, 5].map((n) => `
+            <button type="button" class="feedback-star" data-rating="${n}" aria-label="${n}/5">${STAR}</button>
+        `).join('');
+        const categories = Object.keys(CATEGORIES).map((name) => `
+            <div class="feedback-radio-option">
+                <input type="radio" name="feedback-category" id="cat-${name}" value="${name}" class="feedback-radio-input">
+                <label for="cat-${name}" class="feedback-radio-label">${CATEGORIES[name]} ${t('fb.' + name)}</label>
+            </div>
+        `).join('');
 
         const dialog = document.createElement('div');
         dialog.id = 'feedback-dialog';
         dialog.className = 'feedback-dialog-overlay';
+        dialog.dir = window.TaadaI18n.lang === 'ar' ? 'rtl' : 'ltr';
+        // novalidate: the missing things are named by the page, in the words of lang/, not by the browser.
         dialog.innerHTML = `
             <div class="feedback-dialog" role="dialog" aria-labelledby="feedback-dialog-title" aria-modal="true">
                 <div class="feedback-dialog-header">
-                    <h2 id="feedback-dialog-title">Share Your Feedback</h2>
-                    <button class="feedback-dialog-close" id="feedback-dialog-close" aria-label="Close dialog">
+                    <h2 id="feedback-dialog-title">${t('fb.title')}</h2>
+                    <button class="feedback-dialog-close" id="feedback-dialog-close" aria-label="${t('fb.close')}">
                         <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
                     </button>
                 </div>
 
-                <form id="feedback-form" class="feedback-dialog-form">
-                    <!-- Left Column -->
+                <form id="feedback-form" class="feedback-dialog-form" novalidate>
                     <div class="feedback-form-left-col">
-                        <!-- Star Rating -->
                         <div class="feedback-form-group">
-                            <label class="feedback-form-label">How would you rate TaaDa?</label>
-                            <div class="feedback-star-rating" id="feedback-star-rating">
-                                <button type="button" class="feedback-star" data-rating="1" aria-label="1 star"><svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" fill="currentColor"><path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/></svg></button>
-                                <button type="button" class="feedback-star" data-rating="2" aria-label="2 stars"><svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" fill="currentColor"><path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/></svg></button>
-                                <button type="button" class="feedback-star" data-rating="3" aria-label="3 stars"><svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" fill="currentColor"><path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/></svg></button>
-                                <button type="button" class="feedback-star" data-rating="4" aria-label="4 stars"><svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" fill="currentColor"><path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/></svg></button>
-                                <button type="button" class="feedback-star" data-rating="5" aria-label="5 stars"><svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" fill="currentColor"><path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/></svg></button>
-                            </div>
-                            <span class="feedback-rating-text" id="feedback-rating-text"></span>
+                            <label class="feedback-form-label">${t('fb.rate')}</label>
+                            <div class="feedback-star-rating" id="feedback-star-rating">${stars}</div>
                         </div>
-
-                        <!-- Category (Radio Buttons) -->
                         <div class="feedback-form-group">
-                            <label class="feedback-form-label">Category</label>
-                            <div class="feedback-category-group">
-                                ${categoryOptions}
-                            </div>
+                            <label class="feedback-form-label">${t('fb.category')}</label>
+                            <div class="feedback-category-group">${categories}</div>
                         </div>
                     </div>
 
-                    <!-- Right Column -->
                     <div class="feedback-form-right-col">
-                        <!-- Message -->
                         <div class="feedback-form-group">
-                            <label class="feedback-form-label" for="feedback-message">Your feedback</label>
-                            <textarea 
-                                id="feedback-message" 
-                                class="feedback-form-textarea" 
-                                placeholder="Tell us what you think... What's working well? What could be improved?"
-                                rows="3"
-                                maxlength="2000"
-                                required
-                            ></textarea>
-                            <span class="feedback-char-count" id="feedback-char-count">0 / 2000</span>
+                            <label class="feedback-form-label" for="feedback-message">${t('fb.message')}</label>
+                            <textarea id="feedback-message" class="feedback-form-textarea" rows="3" maxlength="2000"></textarea>
+                            <span class="feedback-char-count" id="feedback-char-count" dir="ltr">0 / 2000</span>
                         </div>
-
-                        <!-- Email (optional) -->
                         <div class="feedback-form-group">
-                            <label class="feedback-form-label" for="feedback-email">
-                                Email
-                            </label>
-                            <input 
-                                type="email" 
-                                id="feedback-email" 
-                                class="feedback-form-input" 
-                                placeholder="your@email.com"
-                                required
-                            />
+                            <label class="feedback-form-label" for="feedback-email">${t('fb.email')}</label>
+                            <input type="email" id="feedback-email" class="feedback-form-input" placeholder="name@email.com" maxlength="100" dir="ltr">
                         </div>
                     </div>
 
-                    <!-- Error message -->
-                    <div class="feedback-form-error" id="feedback-form-error" style="display: none;"></div>
+                    <div class="feedback-form-error" id="feedback-form-error" role="alert" hidden></div>
 
-                    <!-- Submit button -->
                     <div class="feedback-form-actions">
-                        <button type="button" class="feedback-btn feedback-btn-secondary" id="feedback-cancel">
-                            Cancel
-                        </button>
+                        <button type="button" class="feedback-btn feedback-btn-secondary" id="feedback-cancel">${t('fb.cancel')}</button>
                         <button type="submit" class="feedback-btn feedback-btn-primary" id="feedback-submit">
-                            <span class="feedback-btn-text">Send Feedback</span>
-                            <span class="feedback-btn-loading" style="display: none;">
-                                <span class="feedback-spinner"></span>
-                                Sending...
-                            </span>
+                            <span class="feedback-btn-text">${t('fb.send')}</span>
+                            <span class="feedback-btn-loading"><span class="feedback-spinner"></span>${t('fb.sending')}</span>
                         </button>
                     </div>
                 </form>
 
-                <!-- Success state -->
-                <div class="feedback-dialog-success" id="feedback-success" style="display: none;">
+                <div class="feedback-dialog-success" id="feedback-success" role="status">
                     <div class="feedback-success-icon"><svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg></div>
-                    <h3>Thank you!</h3>
-                    <p>Your feedback has been submitted successfully.</p>
-                    <button class="feedback-btn feedback-btn-primary" id="feedback-success-close">Close</button>
+                    <h3>${t('fb.thanks')}</h3>
+                    <p>${t('fb.thanksText')}</p>
+                    <button class="feedback-btn feedback-btn-primary" id="feedback-success-close">${t('fb.close')}</button>
                 </div>
             </div>
         `;
 
         document.body.appendChild(dialog);
         dialogElement = dialog;
+        byId('feedback-message').placeholder = t('fb.messageHint');
 
         // Prevent touch events from bubbling to the body
         // Only stopping touch events because main.js only listens to touch events.
@@ -144,7 +107,6 @@ const FeedbackDialog = (function() {
             }, { passive: false });
         });
 
-        // Attach event listeners
         attachEventListeners();
     }
 
@@ -152,10 +114,9 @@ const FeedbackDialog = (function() {
      * Attach event listeners to dialog elements
      */
     function attachEventListeners() {
-        // Close buttons
-        document.getElementById('feedback-dialog-close').addEventListener('click', close);
-        document.getElementById('feedback-cancel').addEventListener('click', close);
-        document.getElementById('feedback-success-close').addEventListener('click', close);
+        byId('feedback-dialog-close').addEventListener('click', close);
+        byId('feedback-cancel').addEventListener('click', close);
+        byId('feedback-success-close').addEventListener('click', close);
 
         // Click outside to close
         dialogElement.addEventListener('click', function(e) {
@@ -171,26 +132,15 @@ const FeedbackDialog = (function() {
             }
         });
 
-        // Star rating
-        const stars = document.querySelectorAll('.feedback-star');
-        stars.forEach(star => {
-            star.addEventListener('click', function() {
-                setRating(parseInt(this.dataset.rating));
-            });
-            star.addEventListener('mouseenter', function() {
-                highlightStars(parseInt(this.dataset.rating));
-            });
+        dialogElement.querySelectorAll('.feedback-star').forEach(star => {
+            const rating = Number(star.dataset.rating);
+            star.addEventListener('click', () => setRating(rating));
+            star.addEventListener('mouseenter', () => highlightStars(rating));
         });
+        byId('feedback-star-rating').addEventListener('mouseleave', () => highlightStars(currentRating));
 
-        document.getElementById('feedback-star-rating').addEventListener('mouseleave', function() {
-            highlightStars(currentRating);
-        });
-
-        // Character count
-        document.getElementById('feedback-message').addEventListener('input', updateCharCount);
-
-        // Form submission
-        document.getElementById('feedback-form').addEventListener('submit', handleSubmit);
+        byId('feedback-message').addEventListener('input', updateCharCount);
+        byId('feedback-form').addEventListener('submit', handleSubmit);
     }
 
     /**
@@ -199,134 +149,81 @@ const FeedbackDialog = (function() {
     function setRating(rating) {
         currentRating = rating;
         highlightStars(rating);
-        updateRatingText(rating);
     }
 
     /**
      * Highlight stars up to the given rating
      */
     function highlightStars(rating) {
-        const stars = document.querySelectorAll('.feedback-star');
-        stars.forEach((star, index) => {
-            if (index < rating) {
-                star.classList.add('active');
-            } else {
-                star.classList.remove('active');
-            }
+        dialogElement.querySelectorAll('.feedback-star').forEach((star, index) => {
+            star.classList.toggle('active', index < rating);
         });
-    }
-
-    /**
-     * Update rating text description
-     */
-    function updateRatingText(rating) {
-        const texts = ['', 'Poor', 'Fair', 'Good', 'Very Good', 'Excellent'];
-        document.getElementById('feedback-rating-text').textContent = texts[rating] || '';
     }
 
     /**
      * Update character count display
      */
     function updateCharCount() {
-        const textarea = document.getElementById('feedback-message');
-        const count = textarea.value.length;
-        document.getElementById('feedback-char-count').textContent = `${count} / 2000`;
+        byId('feedback-char-count').textContent = `${byId('feedback-message').value.length} / 2000`;
     }
 
     /**
-     * Show error message
+     * Say something above the buttons; an empty text takes it away
      */
-    function showError(message) {
-        const errorEl = document.getElementById('feedback-form-error');
-        errorEl.textContent = message;
-        errorEl.style.display = 'block';
+    function say(text) {
+        byId('feedback-form-error').textContent = text;
+        byId('feedback-form-error').hidden = !text;
     }
 
     /**
-     * Hide error message
-     */
-    function hideError() {
-        document.getElementById('feedback-form-error').style.display = 'none';
-    }
-
-    /**
-     * Handle form submission
+     * Send the answer, or name what is missing
      */
     async function handleSubmit(e) {
         e.preventDefault();
-        hideError();
+        if (isSending) return;
 
-        // Get selected radio
-        const selectedRadio = document.querySelector('input[name="feedback-category"]:checked');
-        const categoryValue = selectedRadio ? selectedRadio.value : '';
-
-        // Get form data
-        const feedbackData = {
+        const subject = dialogElement.querySelector('input[name="feedback-category"]:checked');
+        const answer = {
             rating: currentRating,
-            category: categoryValue,
-            message: document.getElementById('feedback-message').value.trim(),
-            email: document.getElementById('feedback-email').value.trim()
+            category: subject ? subject.value : '',
+            message: byId('feedback-message').value.trim(),
+            email: byId('feedback-email').value.trim()
         };
+        const missing = window.FeedbackService.missing(answer);
+        say(missing.map(t).join(' '));
+        if (missing.length) return;
 
-        // Validate
-        const validation = window.FeedbackService.validate(feedbackData);
-        if (!validation.valid) {
-            showError(validation.errors.join('. '));
-            return;
-        }
-
-        // Submit
-        setSubmitLoading(true);
-
-        try {
-            const result = await window.FeedbackService.submit(feedbackData);
-            
-            if (result.success) {
-                showSuccess();
-            } else {
-                showError(result.message);
-            }
-        } catch (error) {
-            showError('An unexpected error occurred. Please try again.');
-            console.error('[FeedbackDialog] Submit error:', error);
-        } finally {
-            setSubmitLoading(false);
+        setSending(true);
+        const slow = setTimeout(() => say(t('fb.slow')), SLOW_MS);
+        const left = await window.FeedbackService.submit(answer);
+        clearTimeout(slow);
+        setSending(false);
+        if (left) {
+            resetForm(); // nothing left to send twice behind the thank-you
+            dialogElement.classList.add('feedback-is-sent');
+        } else {
+            say(t('fb.failed'));
         }
     }
 
     /**
-     * Set submit button loading state
+     * The button waits with the answer
      */
-    function setSubmitLoading(loading) {
-        const btn = document.getElementById('feedback-submit');
-        const textEl = btn.querySelector('.feedback-btn-text');
-        const loadingEl = btn.querySelector('.feedback-btn-loading');
-
-        btn.disabled = loading;
-        textEl.style.display = loading ? 'none' : '';
-        loadingEl.style.display = loading ? 'inline-flex' : 'none';
-    }
-
-    /**
-     * Show success state
-     */
-    function showSuccess() {
-        document.getElementById('feedback-form').style.display = 'none';
-        document.getElementById('feedback-success').style.display = 'flex';
+    function setSending(sending) {
+        isSending = sending;
+        byId('feedback-submit').disabled = sending;
+        dialogElement.classList.toggle('feedback-is-sending', sending);
     }
 
     /**
      * Reset form to initial state
      */
     function resetForm() {
-        document.getElementById('feedback-form').reset();
-        document.getElementById('feedback-form').style.display = 'block';
-        document.getElementById('feedback-success').style.display = 'none';
-        currentRating = 0;
-        highlightStars(0);
-        updateRatingText(0);
+        byId('feedback-form').reset();
+        dialogElement.classList.remove('feedback-is-sent');
+        setRating(0);
         updateCharCount();
-        hideError();
+        say('');
     }
 
     /**
@@ -336,7 +233,8 @@ const FeedbackDialog = (function() {
         if (isOpen) return;
 
         createDialog();
-        resetForm();
+        // Closed while an answer was leaving: it is shown again as it stands, or a second one would leave.
+        if (!isSending) resetForm();
 
         requestAnimationFrame(() => {
             dialogElement.classList.add('feedback-dialog-open');

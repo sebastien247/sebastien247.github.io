@@ -39,27 +39,11 @@
     opacity: 1;
 }
 
-.feedback-snackbar-hiding {
-    transform: translateX(calc(100% + 40px));
-    opacity: 0;
-}
-
-.feedback-snackbar-content {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    flex: 1;
-}
-
-.feedback-snackbar-icon {
-    font-size: 1.8em;
-    line-height: 1;
-}
-
 .feedback-snackbar-text {
     display: flex;
     flex-direction: column;
     gap: 2px;
+    flex: 1;
 }
 
 .feedback-snackbar-title {
@@ -71,12 +55,6 @@
 .feedback-snackbar-subtitle {
     font-size: 0.85em;
     color: rgba(255, 255, 255, 0.6);
-}
-
-.feedback-snackbar-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
 }
 
 .feedback-snackbar-btn {
@@ -100,34 +78,6 @@
     transform: scale(1.05);
 }
 
-.feedback-snackbar-btn-secondary {
-    background: rgba(255, 255, 255, 0.1);
-    color: rgba(255, 255, 255, 0.9);
-}
-
-.feedback-snackbar-btn-secondary:hover {
-    background: rgba(255, 255, 255, 0.2);
-    color: white;
-}
-
-.feedback-snackbar-btn-icon {
-    background: transparent;
-    color: rgba(255, 255, 255, 0.5); /* Discreet default state */
-    padding: 8px;
-    border-radius: 50%;
-    width: 36px;
-    height: 36px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-}
-
-.feedback-snackbar-btn-icon:hover {
-    background: rgba(255, 255, 255, 0.1);
-    color: white;
-    transform: scale(1.1);
-}
-
 .feedback-snackbar-btn-dismiss {
     background: transparent;
     color: rgba(255, 255, 255, 0.5);
@@ -142,27 +92,34 @@
     background: rgba(255, 255, 255, 0.1);
 }
 
-/* Timer progress bar - now a background overlay */
-.feedback-snackbar-timer {
-    position: absolute;
-    top: 0;
-    right: 0;
-    height: 100%;
-    background: rgba(255, 255, 255, 0.08);
-    border-radius: 0 12px 12px 0;
-    width: 100%;
-    pointer-events: none;
+/* The other times: a small button in the same place, with nothing to read over the map. */
+.feedback-snackbar-btn-primary svg,
+.feedback-snackbar-small .feedback-snackbar-text,
+.feedback-snackbar-small .feedback-snackbar-btn-dismiss,
+.feedback-snackbar-small .feedback-snackbar-btn-primary span {
+    display: none;
 }
 
-@keyframes feedbackTimerProgress {
-    from {
-        width: 100%;
-        opacity: 1;
-    }
-    to {
-        width: 0%;
-        opacity: 0.3;
-    }
+.feedback-snackbar.feedback-snackbar-small {
+    left: auto;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+}
+
+.feedback-snackbar-small .feedback-snackbar-btn-primary {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 56px;
+    height: 56px;
+    padding: 0;
+    border-radius: 50%;
+    background: transparent;
+}
+
+.feedback-snackbar-small .feedback-snackbar-btn-primary svg {
+    display: block;
 }
 
 /* ===========================================
@@ -180,7 +137,7 @@
     display: flex;
     justify-content: center;
     align-items: flex-start; /* Align to top */
-    padding-top: 40px; /* Add some space from top */
+    padding: 16px; /* 601 px high at most on a Model 3, and the keyboard comes from below */
     
     background: rgba(0, 0, 0, 0);
     backdrop-filter: blur(0px);
@@ -206,7 +163,7 @@
     border-radius: 16px;
     width: 100%;
     max-width: 800px; /* Wider for 2-column layout */
-    max-height: 90vh;
+    max-height: 100%;
     overflow-y: auto;
     
     box-shadow: 
@@ -226,7 +183,7 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
-    padding: 24px 24px 16px;
+    padding: 14px 24px 10px;
     border-bottom: 1px solid rgba(255, 255, 255, 0.1);
 }
 
@@ -260,11 +217,10 @@
    =========================================== */
 
 .feedback-dialog-form {
-    padding: 24px;
-    display: grid !important;
-    grid-template-columns: 1fr 3fr !important; /* Right column 3x wider */
-    grid-template-rows: auto auto;
-    gap: 24px;
+    padding: 18px 24px;
+    display: grid;
+    grid-template-columns: minmax(0, 5fr) minmax(0, 4fr);
+    gap: 18px 24px;
 }
 
 /* Left Column Container */
@@ -272,8 +228,6 @@
     display: flex;
     flex-direction: column;
     gap: 20px;
-    grid-column: 1;
-    grid-row: 1;
 }
 
 /* Right Column Container */
@@ -281,8 +235,6 @@
     display: flex;
     flex-direction: column;
     gap: 20px;
-    grid-column: 2;
-    grid-row: 1;
 }
 
 .feedback-form-group {
@@ -328,14 +280,6 @@
     filter: drop-shadow(0 0 20px rgba(255, 215, 0, 0.5));
 }
 
-.feedback-rating-text {
-    display: inline-block;
-    margin-left: 12px;
-    font-size: 0.9em;
-    color: #FFD700;
-    font-weight: 500;
-}
-
 /* Radio Buttons Group - 2x2 grid for categories */
 .feedback-category-group {
     display: grid;
@@ -368,7 +312,6 @@
     font-weight: 500;
     cursor: pointer;
     transition: all 0.2s ease;
-    white-space: nowrap;
     user-select: none;
     text-align: center;
     height: 100%;
@@ -513,9 +456,19 @@
 
 /* Loading spinner */
 .feedback-btn-loading {
-    display: inline-flex;
+    display: none;
     align-items: center;
     gap: 8px;
+}
+
+.feedback-is-sending .feedback-btn-loading {
+    display: inline-flex;
+}
+
+/* No "Cancel" for a message that is leaving; the cross closes the form. */
+.feedback-is-sending .feedback-btn-text,
+.feedback-is-sending .feedback-btn-secondary {
+    display: none;
 }
 
 .feedback-spinner {
@@ -537,8 +490,17 @@
    SUCCESS STATE
    =========================================== */
 
-.feedback-dialog-success {
+/* The thank-you takes the place of the form: under it, it was out of the car's screen (#739). */
+.feedback-is-sent .feedback-dialog-form {
+    display: none;
+}
+
+.feedback-is-sent .feedback-dialog-success {
     display: flex;
+}
+
+.feedback-dialog-success {
+    display: none;
     flex-direction: column;
     align-items: center;
     justify-content: center;
@@ -596,25 +558,12 @@
 /* For narrow mobile phones only - stack to single column */
 @media (max-width: 600px) {
     .feedback-dialog-form {
-        grid-template-columns: 1fr !important;
+        grid-template-columns: 1fr;
         gap: 20px;
-    }
-    
-    .feedback-form-left-col,
-    .feedback-form-right-col {
-        grid-column: 1;
     }
     
     .feedback-dialog {
         max-width: 480px;
-        max-height: 80vh; 
-    }
-}
-
-/* Tesla Browser Specific - Ensure it fits in top half */
-@media (max-height: 600px) {
-    .feedback-dialog {
-        max-height: 85vh; /* Use more height on very short screens if needed, but top align handles position */
     }
 }
 
@@ -627,15 +576,6 @@
         flex-direction: column;
         align-items: stretch;
         gap: 12px;
-    }
-
-    .feedback-snackbar-actions {
-        justify-content: flex-end;
-    }
-    
-    .feedback-dialog {
-        margin: 10px;
-        max-height: calc(100vh - 20px);
     }
 
     .feedback-dialog-header {

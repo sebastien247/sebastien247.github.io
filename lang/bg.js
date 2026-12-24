@@ -75,6 +75,36 @@
     "home.download": "Още нямате приложението?",
     "home.contact": "При проблем ми пишете на",
     "home.reveal": "[докоснете, за да видите адреса]",
+
+    // Feedback pop-up and form (feedback-snackbar.js, feedback-dialog.js, #739), from the French validated by the owner on 24/12/2026.
+    // No quotes inside: some go into attributes.
+    "fb.ask": "Всичко наред ли е с TaaDa?",
+    "fb.askText": "Проблем, идея? Пишете тук.",
+    "fb.open": "Дайте мнение",
+    "fb.title": "Вашето мнение за TaaDa",
+    "fb.rate": "Вашата оценка",
+    "fb.category": "Тема",
+    "fb.bug": "Проблем",
+    "fb.feature": "Идея",
+    "fb.performance": "Твърде бавно",
+    "fb.ui": "Екранът",
+    "fb.general": "Друго",
+    "fb.message": "Вашето съобщение",
+    "fb.messageHint": "Какво се случи? Какво трябва да се подобри?",
+    "fb.email": "Вашият имейл, за отговора",
+    "fb.cancel": "Отказ",
+    "fb.send": "Изпрати",
+    "fb.sending": "Изпращане...",
+    "fb.thanks": "Благодаря!",
+    "fb.thanksText": "Съобщението ви пристигна. Ако е нужен отговор, ще го получите по имейл.",
+    "fb.close": "Затвори",
+    "fb.needStars": "Изберете оценка.",
+    "fb.needCategory": "Изберете тема.",
+    "fb.needMessage": "Напишете съобщението си.",
+    "fb.needEmail": "Проверете имейл адреса си.",
+    "fb.failed": "Изпращането не успя. Докоснете „Изпрати“, за да опитате отново.",
+    "fb.slow": "В момента колата няма интернет. Оставете тази страница отворена: съобщението ще тръгне само.",
+
     "alert.newVersion": "В Play Store има нова версия, обновете приложението.",
     "alert.tooOld": "Тази страница изисква TaaDa 2.6.4 (версия 73) или по-нова. Вашата версия е {build}, обновете я.\n\nАко проблемът продължава, пишете ми на seb.duboc.dev @ gmail.com"
 };
