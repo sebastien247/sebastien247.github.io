@@ -12,6 +12,9 @@
 //
 // Static text: an element with data-i18n="key" gets the string as innerHTML (strings come from
 // our own files only), data-i18n-aria="key" sets aria-label. Dynamic text: TaadaI18n.t(key, vars).
+//
+// A string may hold another one, {hus.startServerEntry}: the name of a menu of Android Auto. Ours is right until Google
+// changes it, and wrong when the car and the phone speak two languages: the phone gives the real one (#747, say()).
 (function () {
     'use strict';
     // Languages that have a file in lang/. Keep in step with the files.
@@ -47,20 +50,39 @@
     var lang = choose();
     document.documentElement.lang = lang;
 
+    var said = {}; // what the phone says better than our files, by key
+
     function table(code) {
         return (window.TAADA_LANG && window.TAADA_LANG[code]) || {};
     }
 
     function t(key, vars) {
-        var s = table(lang)[key];
+        var s = said[key];
+        if (s == null) s = table(lang)[key];
         if (s == null) s = table('en')[key];
         if (s == null) return key;
-        if (vars) {
-            s = s.replace(/\{(\w+)\}/g, function (m, name) {
-                return Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : m;
-            });
+        s = s.replace(/\{([\w.]+)\}/g, function (m, name) {
+            if (vars && Object.prototype.hasOwnProperty.call(vars, name)) return String(vars[name]);
+            return name.indexOf('.') > 0 ? t(name) : m;
+        });
+        // The French name ends with a full stop, "Démarrer serveur unité princ.", as the sentence around it does.
+        return s.replace(/\.(<\/b>)\.$/, '.$1');
+    }
+
+    /**
+     * The real name of something our sentences cite, from the phone. Shown as text, whatever it holds. Nothing changes when
+     * it is no name: the longest one of Android Auto has 39 letters.
+     */
+    function say(key, name) {
+        name = typeof name === 'string' ? name.trim() : '';
+        if (!name || name.length > 80) return;
+        said[key] = name.replace(/[&<>"{}]/g, function (c) { return '&#' + c.charCodeAt(0) + ';'; });
+        var nodes = document.querySelectorAll('[data-i18n]');
+        for (var i = 0; i < nodes.length; i++) {
+            var own = nodes[i].getAttribute('data-i18n');
+            var text = table(lang)[own] || table('en')[own] || '';
+            if (text.indexOf('{' + key + '}') >= 0) nodes[i].innerHTML = t(own);
         }
-        return s;
     }
 
     function apply(root) {
@@ -79,7 +101,7 @@
         }
     }
 
-    window.TaadaI18n = { lang: lang, t: t, apply: apply };
+    window.TaadaI18n = { lang: lang, t: t, apply: apply, say: say };
 
     if (lang !== 'en') {
         var version = '';

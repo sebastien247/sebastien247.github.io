@@ -252,6 +252,7 @@ const CLIENT_EVENT_QUEUE_MAX = 8;
 // page keeps its badge); videoResumeTimer reconnects when no live frame follows.
 let pendingRecovered = null;
 let videoResumeTimer = null;
+let videoResumeSince = 0;
 // The frames the phone wrote before and during a stall, or while the page slept, come first on
 // the video socket, and they can hold an IDR of their own. The phone answers a PING on the socket
 // it came from and in order, so the first PONG on the video socket after the re-prime marks the
@@ -279,6 +280,13 @@ const SOFT_STALL_TIMEOUT = 3000;      // No binary data for this long ⇒ badge 
 const NO_DATA_TIMEOUT = 8000;         // No binary data for this long ⇒ close (4001) and reconnect
 const PONG_TIMEOUT = 12000;           // No PONG sentinel for this long while video flows ⇒ dead control channel
 const VIDEO_RESUME_TIMEOUT = 3000;    // Link back after a stall but no live frame by then ⇒ reconnect (a fresh connection always gets an IDR)
+// #750: the link is back and the video connection is not. After a hole TCP tries each connection again on a timer
+// of its own, up to 12 s, then delivers in order all that waited. A byte on the control socket, or an old
+// image, says that the link carries; only the answer to the PING of the re-prime says that this connection does.
+// In the field (25 Dec 2026) this was nearly all that was left: 3 s of waiting for nothing, 5 s of
+// closing and reconnecting, then a picture 0.4 s after the new connection.
+const VIDEO_STUCK_TIMEOUT = 1500;     // Link back, no such answer by then ⇒ a new connection
+const LINK_ALIVE_MS = 1500;           // The phone was heard this recently (it answers a PING a second): the link carries
 const CLOSE_HANDSHAKE_WAIT_MS = 1500; // A forced close not acknowledged by then: reconnect without the 'close' event
 // F4 keeps its own, shorter budget: under B1 touch rides the control socket, so a zombie
 // control socket (video fresh, no PONG) is cycled after 6 s as before; only the reconnect
@@ -1366,7 +1374,8 @@ function endSoftStall(outcome) {
         // were reconnected for nothing in 30 days).
         pendingRecovered = stall;
         backlogDrained = false;
-        videoResumeTimer = setTimeout(onVideoNotResumed, VIDEO_RESUME_TIMEOUT);
+        videoResumeSince = Date.now();
+        videoResumeTimer = setTimeout(onVideoNotResumed, VIDEO_STUCK_TIMEOUT);
     } else {
         self.postMessage({ stall: stall });
     }
@@ -1400,12 +1409,23 @@ function onVideoNotResumed() {
     }
     if (workerWasSuspended()) {
         // The wait was sleep time, not a missing picture.
+        videoResumeSince = Date.now();
         videoResumeTimer = setTimeout(onVideoNotResumed, VIDEO_RESUME_TIMEOUT);
         return;
     }
+    // The whole wait when this connection answered (its keyframe is on the way), and when the link went
+    // silent again (a new connection would not get through either).
+    const left = VIDEO_RESUME_TIMEOUT - (Date.now() - videoResumeSince);
+    if (left > 0 && (backlogDrained || !linkAlive())) {
+        videoResumeTimer = setTimeout(onVideoNotResumed, left);
+        return;
+    }
     pendingRecovered = null;
-    forceReconnect('videoNotResumed(' + VIDEO_RESUME_TIMEOUT + 'ms) sinceLastFrame='
-        + (lastFrameAt ? (Date.now() - lastFrameAt) : -1) + 'ms rs=' + (socket ? socket.readyState : -1));
+    // The reason travels to stream_stopped: keep the "videoNotResumed(" prefix, PostHog queries group on it.
+    // answered=1: the video connection had answered and the keyframe did not come.
+    forceReconnect('videoNotResumed(' + (left > 0 ? VIDEO_STUCK_TIMEOUT : VIDEO_RESUME_TIMEOUT) + 'ms) sinceLastFrame='
+        + (lastFrameAt ? (Date.now() - lastFrameAt) : -1) + 'ms answered=' + (backlogDrained ? 1 : 0)
+        + ' rs=' + (socket ? socket.readyState : -1));
 }
 
 /** Queues one telemetry record for the phone and sends it if the socket is open. */
@@ -1421,9 +1441,12 @@ function queueClientEvent(ev) {
     flushClientEvents();
 }
 
-/** Sends the queued telemetry on the video socket (the only one that takes actions). */
+/**
+ * Sends the queued telemetry on the video socket (the only one that takes actions). Not between the return of the
+ * link and this connection's own answer: what is said on a stuck one is lost with it (#750).
+ */
 function flushClientEvents() {
-    if (!clientEventsEnabled || !socket || socket.readyState !== WebSocket.OPEN) {
+    if (!clientEventsEnabled || !socket || socket.readyState !== WebSocket.OPEN || (pendingRecovered !== null && !backlogDrained)) {
         return;
     }
     while (clientEventQueue.length > 0) {
@@ -1691,6 +1714,12 @@ function handleMessage(event) {
                 return;
             }
 
+            // #747: the names Android Auto gives to its own menu on this phone.
+            if (message.type === 'menu_names') {
+                self.postMessage({ menuNames: { startServer: message.startServer } });
+                return;
+            }
+
             // Détecter le shutdown du serveur
             if (message.type === 'server_shutdown') {
                 console.warn('Server is shutting down:', message.reason);
@@ -1757,6 +1786,7 @@ function handleVideoMessage(dat){
         lastVideoPongAt = lastPongAt;
         firstFrameWaitMs = VIDEO_STARVE_TIMEOUT;
         backlogDrained = true;
+        flushClientEvents();
         return;
     }
     if (unittype === 1 || unittype === 5) {
@@ -1956,6 +1986,7 @@ function reasonFamily(reason) {
  */
 function engineNote() {
     const notes = [];
+    if (ASSET_VERSION) { notes.push('v' + ASSET_VERSION.slice(3)); }   // #750: which page speaks, one stays open for days in a car
     if (canvas2d !== null) { notes.push('2d'); }
     if (broadwayDecoder !== null) { notes.push('sw ' + m.bwReason); }
     else if (decoderFailures > 0) { notes.push('wc x' + decoderFailures + ' ' + decoderFailure); }
@@ -1982,6 +2013,10 @@ function forceReconnect(reason) {
     if (socket && (socket.readyState === WebSocket.CONNECTING || socket.readyState === WebSocket.OPEN)) {
         console.log('Forcing in-place reconnect: closing socket (' + closeReason + ')');
         try { socket.close(4001, closeReason); } catch (e) { try { socket.close(); } catch (e2) { /* ignore */ } }
+        if (linkAlive()) {
+            socketClose({ code: 4001, reason: closeReason }, true);
+            return;
+        }
         // On a dead link the close handshake cannot complete: the browser fires 'close'
         // only once the phone's answer gets through, i.e. when the link is back (measured
         // on the real phone, 01/12). Do not wait for it to start the reconnect cycle; the
@@ -2011,6 +2046,11 @@ function forceReconnect(reason) {
 // in-worker rediscovery path; the INIT path is gated by main.js. ?b1=1 forces on,
 // ?b1=0 forces off. Keep in sync with main.js.
 const B1_MIN_BUILDVERSION = 71;
+
+/** The phone was heard a moment ago, on any socket. */
+function linkAlive() {
+    return lastDataAt !== 0 && Date.now() - lastDataAt < LINK_ALIVE_MS;
+}
 
 /** True only when the dedicated control socket exists AND is OPEN. */
 function controlChannelOpen() {
@@ -2249,7 +2289,7 @@ function startSocket() {
     socket.addEventListener('message', event => handleMessage(event));
 }
 
-function socketClose(event) {
+function socketClose(event, linkCarries) {
     const closeCode = (event && typeof event.code !== 'undefined') ? event.code : 'n/a';
     const closeReason = (event && event.reason) ? event.reason : '';
     const wasClean = (event && typeof event.wasClean !== 'undefined') ? event.wasClean : 'n/a';
@@ -2323,8 +2363,9 @@ function socketClose(event) {
         BASE_RECONNECTION_DELAY * Math.pow(2, reconnectionAttempt - 1),
         outageMs < FAST_RETRY_WINDOW_MS ? FAST_RETRY_MAX_DELAY : MAX_RECONNECTION_DELAY
     );
+    const retryIn = linkCarries ? 0 : exponentialDelay;    // #750: a first try at once, at the end of this function
 
-    console.log(`🔄 Connection lost. Reconnection attempt ${reconnectionAttempt} in ${exponentialDelay}ms`);
+    console.log(`🔄 Connection lost. Reconnection attempt ${reconnectionAttempt} in ${retryIn}ms`);
 
     // Persisted diagnostic (survives refresh, shown in the ?debug panel): WHY the
     // live socket closed plus what the client last received. A large sinceLastPong
@@ -2338,14 +2379,14 @@ function socketClose(event) {
         + ' pongDef=' + (m.pingsSent - m.pongsRx)
         + ' dq=' + (decoder !== null ? decoder.decodeQueueSize : -1)
         + ' pf=' + pendingFrames.length
-        + ' retryIn=' + exponentialDelay + 'ms');
+        + ' retryIn=' + retryIn + 'ms');
 
     // 🚨 NOUVEAU: Notifier le thread principal de la perte de connexion
     self.postMessage({
         connectionLost: true,
         reason: (event && event.reason) || "Connection closed",
         reconnectionAttempt: reconnectionAttempt,
-        nextRetryIn: exponentialDelay,
+        nextRetryIn: retryIn,
         silentSince: silentSince,
         family: reasonFamily(closeReason)
     });
@@ -2358,7 +2399,7 @@ function socketClose(event) {
     });
 
     // Attendre le backoff, re-découvrir le port, puis relancer le socket.
-    reconnectionTimeout = setTimeout(async () => {
+    const cycle = setTimeout(async () => {
         console.log(`🚀 Attempting reconnection #${reconnectionAttempt}`);
 
         // Re-découvrir le téléphone: il re-randomise le port à chaque
@@ -2370,6 +2411,15 @@ function socketClose(event) {
         if (isServerShuttingDown) {
             isReconnecting = false;
             return;
+        }
+
+        // #750: the connection opened at once (below) got through meanwhile, this cycle is over. Still
+        // not open now that the phone has answered, or not: it gives way to a fresh one.
+        if (reconnectionTimeout !== cycle) {
+            return;
+        }
+        if (linkCarries && socket) {
+            try { socket.close(); } catch (e) { /* already closed */ }
         }
 
         // Adopter le port et la géométrie fraîchement découverts. Si toutes les
@@ -2410,6 +2460,16 @@ function socketClose(event) {
             socketClose({reason: 'reconnect setup failed'}); // Relancer le backoff
         }
     }, exponentialDelay);
+    reconnectionTimeout = cycle;
+
+    // #750: the phone was heard a moment ago. The link carries, the ports are the same, and only the connection
+    // just closed was stuck: open the next one now. The cycle above is armed all the same, and the 'open' of
+    // this one ends it. Refused, or too slow, the cycle goes on as if nothing had been tried.
+    if (linkCarries) {
+        resetStreamStateForReconnect();
+        try { startSocket(); } catch (e) { console.error('Reconnection at once failed:', e); }
+        isReconnecting = true;   // cleared by startSocket(): the failure of this one must not start a second cycle
+    }
 }
 
 // One 1080p keyframe with its SPS and PPS, for testHardwareDecoder().

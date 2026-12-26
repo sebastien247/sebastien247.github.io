@@ -1343,6 +1343,12 @@ function postWorkerMessages(json) {
             return;
         }
 
+        // #747: the guide then gives the word the driver reads on the phone.
+        if (e.data.hasOwnProperty('menuNames')) {
+            if (window.TaadaI18n) window.TaadaI18n.say('hus.startServerEntry', e.data.menuNames.startServer);
+            return;
+        }
+
         // 🚨 NOUVEAU: Gérer la perte de connexion
         if (e.data.hasOwnProperty('connectionLost')) {
             if (!videoFrameReceived) onServerState(null);
